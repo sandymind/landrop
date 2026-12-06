@@ -4,8 +4,8 @@ cd /d "%~dp0"
 set VENV=%TEMP%\ldvenv
 if not exist "%VENV%\Scripts\python.exe" (
   python -m venv "%VENV%" || goto :err
-  "%VENV%\Scripts\python" -m pip install -q pyinstaller || goto :err
 )
+"%VENV%\Scripts\python" -m pip install -q pyinstaller pywebview || goto :err
 if not exist icon.ico python make_icon.py
 "%VENV%\Scripts\python" -m PyInstaller --noconfirm --clean --onefile --noconsole ^
   --name LanDrop --icon "%~dp0icon.ico" ^

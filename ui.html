@@ -597,17 +597,18 @@ $('quitBtn').onclick = async ()=>{
 // ---------- realtime
 function setPeers(d){ st.peers = Object.fromEntries(d.peers.map(p=>[p.id,p])); st.known = d.known||st.known; renderPeers(); renderHead(); }
 function notify(m){
+  if(st.native) return;  // jendela native: notifikasi lewat tray icon
   if(!document.hidden && st.current===m.peer) return;
   if('Notification' in window && Notification.permission==='granted'){
     const n = new Notification(peerName(m.peer), {body: m.type==='text'? m.text.slice(0,140) : '📎 '+m.name, icon:'/icon.ico'});
     n.onclick = ()=>{ window.focus(); select(m.peer); };
   }
 }
-document.addEventListener('click', ()=>{ if('Notification' in window && Notification.permission==='default') Notification.requestPermission(); }, {once:true});
+document.addEventListener('click', ()=>{ if(!st.native && 'Notification' in window && Notification.permission==='default') Notification.requestPermission(); }, {once:true});
 
 async function boot(){
   const s = await api('/api/state');
-  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known;
+  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.native = !!s.native;
   st.peers = Object.fromEntries(s.peers.map(p=>[p.id,p]));
   $('myName').textContent = s.me.name;
   applyLang(s.settings.lang);

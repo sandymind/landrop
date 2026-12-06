@@ -22,7 +22,8 @@ Once a laptop has LanDrop, you can send newer versions of `LanDrop.exe` to it th
 - Received files are saved to `Downloads\LanDrop` (changeable in ⚙ Settings).
 - **About LanDrop**: the ⓘ button next to ⚙, or right-click the tray icon → About LanDrop.
 - **Updates**: LanDrop checks [GitHub Releases](https://github.com/sandymind/landrop/releases) for a newer version. When one is available, a red dot appears on ⓘ and the About dialog offers **Download update** — run the downloaded `LanDrop.exe` and choose **Yes**.
-- Closing the window doesn't stop LanDrop — it keeps receiving files and the ⇄ icon stays in the taskbar tray.
+- LanDrop opens in its own window (Microsoft Edge WebView2, built into Windows 10/11) — no browser tab. If WebView2 is missing, it falls back to an Edge app window.
+- Closing the window doesn't stop LanDrop — it hides to the tray, keeps receiving files, and the ⇄ icon stays in the taskbar tray.
 
 ## Tray icon
 - **Left-click** the ⇄ tray icon: open the LanDrop window.
@@ -31,7 +32,7 @@ Once a laptop has LanDrop, you can send newer versions of `LanDrop.exe` to it th
 - On Windows 10/11 new icons are often hidden behind the **^** button. Drag the ⇄ icon onto the taskbar to keep it visible.
 
 ## Language
-English by default. Switch to **Bahasa Indonesia** in ⚙ Settings → Language; it applies instantly, including the tray menu and notifications. The page is marked *notranslate*, so Edge doesn't offer to translate it.
+English by default. Switch to **Bahasa Indonesia** in ⚙ Settings → Language; it applies instantly, including the tray menu and notifications. The page is marked *notranslate*, so it is never offered for translation.
 
 ## Important settings (⚙)
 - **Pairing key**: enter the same key on all your laptops. Other laptops on the network (e.g. office Wi-Fi) that don't know the key can't see you or send to you.
@@ -49,6 +50,6 @@ Settings → Apps → **LanDrop** → Uninstall. Received files are not deleted.
 Transfers are not encrypted. Use LanDrop on networks you trust (home, your own hotspot). The pairing key stops others from sending to you, but does not hide transfer contents from someone sniffing the network.
 
 ## Build from source
-Requires Python 3.10+. Run `build.bat` → output at `dist\LanDrop.exe`.
+Requires Python 3.10+. Run `build.bat` (installs PyInstaller and pywebview in a temporary venv) → output at `dist\LanDrop.exe`.
 
 Files: `landrop.py` (server, discovery, installer), `tray.py` (tray icon), `ui.html` (interface), `make_icon.py` (app icon), `sandymind-logo.png` (About dialog).

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP = "LanDrop"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 ALL = "all"  # id percakapan "Semua perangkat"
 # link yang boleh dibuka dari halaman About (di browser default)
 ABOUT_LINKS = {"website": "http://sandymind.my.id/", "donate": "https://saweria.co/sandymind",
@@ -322,7 +322,7 @@ _last_auto_open = 0
 
 def maybe_open_window():
     global _last_auto_open
-    if S.cfg.get("open_on_receive") and not S.subs and time.time() - _last_auto_open > 15:
+    if S.cfg.get("open_on_receive") and not window_visible() and time.time() - _last_auto_open > 15:
         _last_auto_open = time.time()
         open_window()
 
@@ -337,7 +337,7 @@ def update_tray_tip():
 
 def notify_incoming(pid, text):
     """Notifikasi balon jika jendela LanDrop sedang tidak terbuka."""
-    if TRAY and not S.subs:
+    if TRAY and not window_visible():
         TRAY.balloon(S.cfg["known"].get(pid) or "LanDrop", text)
 
 
@@ -510,8 +510,8 @@ def find_edge():
     return None
 
 
-def open_window(fragment=""):
-    url = f"http://localhost:{HTTP_PORT}/{fragment}"
+def open_edge(url):
+    """Cadangan jika WebView2 tidak tersedia: jendela Edge mode aplikasi, atau browser default."""
     edge = find_edge()
     try:
         if edge:
@@ -520,6 +520,92 @@ def open_window(fragment=""):
     except Exception:
         pass
     webbrowser.open(url)
+
+
+# ---------------------------------------------------------------- jendela aplikasi (WebView2)
+# Satu jendela native yang dibuat sekali. Menutup jendela hanya menyembunyikannya ke tray,
+# jadi membukanya lagi instan dan LanDrop tetap menerima file di belakang.
+WIN = {"window": None, "visible": False, "loaded": False}
+BLANK_PAGE = ("<html><head><style>html{background:#f4f5f7}"
+              "@media(prefers-color-scheme:dark){html{background:#15181d}}</style></head><body></body></html>")
+
+
+def window_visible():
+    if WIN["window"]:
+        return WIN["visible"]
+    return bool(S and S.subs)  # mode cadangan (Edge): anggap terlihat jika halaman terbuka
+
+
+def open_window(fragment=""):
+    url = f"http://localhost:{HTTP_PORT}/{fragment}"
+    w = WIN["window"]
+    if not w:
+        return open_edge(url)
+    try:
+        if not WIN["loaded"]:  # halaman baru dimuat saat jendela pertama kali dibuka
+            WIN["loaded"] = True
+            w.load_url(url)
+        elif fragment == "#about":
+            w.evaluate_js("showAbout()")
+        w.show()
+        w.restore()
+        w.on_top = True  # bawa ke depan
+        w.on_top = False
+        WIN["visible"] = True
+    except Exception:
+        open_edge(url)
+
+
+def run_window(start_hidden):
+    """Jalankan loop jendela WebView2 di main thread (blok). False jika WebView2 tidak bisa dipakai."""
+    if os.environ.get("LANDROP_NOWEBVIEW"):
+        return False
+    try:
+        import webview
+        w = webview.create_window("LanDrop", html=BLANK_PAGE, width=1040, height=740,
+                                  min_size=(720, 520), hidden=True)
+    except Exception:
+        return False
+
+    def on_closing():
+        WIN["visible"] = False
+        threading.Thread(target=w.hide, daemon=True).start()
+        return False  # batalkan tutup: sembunyikan ke tray saja
+
+    def set_visible(v):
+        return lambda *a: WIN.__setitem__("visible", v)
+
+    w.events.closing += on_closing
+    w.events.minimized += set_visible(False)
+    w.events.restored += set_visible(True)
+    w.events.maximized += set_visible(True)
+    WIN["window"] = w
+
+    def ready():
+        if not start_hidden:
+            open_window()
+
+    try:
+        webview.start(ready, gui="edgechromium", private_mode=True)
+        return True
+    except Exception:
+        WIN["window"] = None
+        return False
+
+
+def request_show_window():
+    """Minta LanDrop yang sudah berjalan menampilkan jendelanya."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", HTTP_PORT, timeout=3)
+        c.request("POST", "/api/show-window", body=b"{}",
+                  headers={"Host": "localhost", "Content-Type": "application/json", "Content-Length": "2"})
+        ok = c.getresponse().status == 200
+        c.close()
+        if ok:
+            return
+    except Exception:
+        pass
+    open_edge(f"http://localhost:{HTTP_PORT}/")
 
 
 def launch_command(extra=""):
@@ -642,7 +728,8 @@ class Handler(BaseHTTPRequestHandler):
                 hist = list(S.history[-3000:])
                 show_about, S.about_shown = not S.about_shown, True
             self.send_json({"me": S.me(), "peers": S.public_peers(), "known": S.cfg["known"],
-                            "history": hist, "settings": S.settings(), "show_about": show_about})
+                            "history": hist, "settings": S.settings(), "show_about": show_about,
+                            "native": bool(WIN["window"])})
         elif path == "/api/update":
             try:
                 self.send_json(check_update(force=q.get("force") == "1"))
@@ -712,6 +799,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_send_file(q)
             if path == "/api/settings":
                 return self.api_settings()
+            if path == "/api/show-window":
+                frag = self.read_json().get("fragment", "")
+                threading.Thread(target=open_window, args=(frag if frag == "#about" else "",),
+                                 daemon=True).start()
+                return self.send_json({"ok": True})
             if path == "/api/open-url":
                 link = self.read_json().get("link", "")
                 upd = _update["data"] or {}
@@ -1113,7 +1205,7 @@ def main():
     background = "--background" in args
     if instance_running():
         if not background:
-            open_window()
+            request_show_window()
         return
     S = State()
     try:
@@ -1125,11 +1217,16 @@ def main():
     threading.Thread(target=discovery_loop, daemon=True).start()
     threading.Thread(target=manual_loop, daemon=True).start()
     start_tray()
-    if not background:
-        threading.Timer(0.3, open_window).start()
     if not FROZEN:
         print(f"LanDrop berjalan di http://localhost:{HTTP_PORT}  (data: {DATA_DIR})")
-    server.serve_forever()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # jendela aplikasi sendiri (WebView2) di main thread; jika tidak tersedia, pakai Edge
+    ran = run_window(start_hidden=background)
+    WIN["window"] = None
+    if not ran and not background:
+        open_window()
+    while True:  # tetap jalan di tray sampai "Keluar"
+        time.sleep(3600)
 
 
 if __name__ == "__main__":
