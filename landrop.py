@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import http.client
 import json
+import mimetypes
 import os
 import queue
 import re
@@ -22,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP = "LanDrop"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 ALL = "all"  # id percakapan "Semua perangkat"
 # link yang boleh dibuka dari halaman About (di browser default)
 ABOUT_LINKS = {"website": "http://sandymind.my.id/", "donate": "https://saweria.co/sandymind",
@@ -71,6 +72,8 @@ TEXT = {
         "file_received": "📎 {name} ({mb:.1f} MB) received",
         "offline": "Device is offline", "no_online": "No devices online",
         "upload_cut": "upload interrupted", "conn_cut": "connection interrupted",
+        "file_changed": "the file changed or was moved while sending",
+        "checksum_bad": "file arrived damaged (checksum mismatch)", "resume_bad": "cannot resume this transfer",
         "rejected": "rejected by receiver: {msg}", "bad_key": "pairing key does not match",
         "file_missing": "file not found", "bad_link": "unknown link",
         "install_q": "Install LanDrop {v} on this computer?\n\n"
@@ -91,6 +94,8 @@ TEXT = {
         "file_received": "📎 {name} ({mb:.1f} MB) diterima",
         "offline": "Perangkat sedang offline", "no_online": "Tidak ada perangkat online",
         "upload_cut": "upload terputus", "conn_cut": "koneksi terputus",
+        "file_changed": "file berubah atau dipindah saat dikirim",
+        "checksum_bad": "file rusak saat sampai (checksum tidak cocok)", "resume_bad": "transfer ini tidak bisa dilanjutkan",
         "rejected": "ditolak penerima: {msg}", "bad_key": "kunci pasangan tidak cocok",
         "file_missing": "file tidak ditemukan", "bad_link": "link tidak dikenal",
         "install_q": "Install LanDrop {v} di komputer ini?\n\n"
@@ -129,7 +134,8 @@ INSTALL_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Programs", APP)
 INSTALLED_EXE = os.path.join(INSTALL_DIR, APP + ".exe")
 FROZEN = getattr(sys, "frozen", False)
-CHUNK = 256 * 1024
+CHUNK = 1024 * 1024
+RETRY_WINDOW = 120  # detik: lama mencoba menyambung ulang bila koneksi putus
 PEER_TIMEOUT = 12
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LanDrop"
@@ -206,6 +212,13 @@ class State:
         for m in self.history:  # transfer yang terputus saat app ditutup
             if m.get("status") in ("sending", "receiving"):
                 m["status"] = "failed"
+            if m.get("dir") == "in" and m.get("status") == "failed" and m.get("path"):
+                try:  # sisa transfer putus yang tidak dilanjutkan > 3 hari
+                    part = m["path"] + ".part"
+                    if time.time() - os.path.getmtime(part) > 3 * 86400:
+                        os.remove(part)
+                except OSError:
+                    pass
         self.peers = {}
         self.subs = []
         self._dirty = False
@@ -324,7 +337,8 @@ def maybe_open_window():
     global _last_auto_open
     if S.cfg.get("open_on_receive") and not window_visible() and time.time() - _last_auto_open > 15:
         _last_auto_open = time.time()
-        open_window()
+        # di thread terpisah: transfer yang sedang diterima tidak boleh menunggu jendela
+        threading.Thread(target=open_window, daemon=True).start()
 
 
 # ---------------------------------------------------------------- tray icon
@@ -467,27 +481,157 @@ def file_headers(length, name, mime, m):
             "X-Msg-Id": m["id"], "X-Ts": str(m["ts"])}
 
 
-def post_file(p, path, length, name, mime, m, on_chunk):
-    """Kirim file dari disk ke satu perangkat."""
+class Rejected(Exception):
+    """Ditolak penerima (kunci salah, dll): jangan dicoba ulang."""
+
+
+def hash_prefix(path, n, hasher):
+    with open(path, "rb") as f:
+        while n > 0:
+            b = f.read(min(1024 * 1024, n))
+            if not b:
+                break
+            hasher.update(b)
+            n -= len(b)
+
+
+def peer_file_offset(p, mid):
+    """Berapa byte file ini yang sudah dimiliki penerima. None = penerima versi lama."""
+    try:
+        r = peer_request(p["ip"], p["port"], "GET", "/peer/file-offset?id=" + mid, timeout=10)
+        return int(r.get("offset", 0))
+    except Exception:
+        return None
+
+
+def post_file_once(p, path, size, name, mime, m, offset, hasher, on_progress):
     conn = http.client.HTTPConnection(p["ip"], p["port"], timeout=60)
     try:
         conn.putrequest("POST", "/peer/file")
-        for k, v in file_headers(length, name, mime, m).items():
+        h = file_headers(size - offset, name, mime, m)
+        h.update({"X-Total": str(size), "X-Offset": str(offset), "X-Verify": "1"})
+        for k, v in h.items():
             conn.putheader(k, v)
         conn.endheaders()
+        done = offset
         with open(path, "rb") as f:
-            while True:
-                chunk = f.read(CHUNK)
+            f.seek(offset)
+            while done < size:
+                chunk = f.read(min(CHUNK, size - done))
                 if not chunk:
-                    break
+                    raise Rejected(T("file_changed"))
                 conn.send(chunk)
-                on_chunk(len(chunk))
+                hasher.update(chunk)
+                done += len(chunk)
+                on_progress(done)
         r = conn.getresponse()
         body = r.read()
         if r.status != 200:
-            raise IOError(T("rejected", msg=body[:200].decode(errors="ignore")))
+            raise Rejected(T("rejected", msg=body[:200].decode(errors="ignore")))
+        try:
+            return json.loads(body or b"{}")
+        except ValueError:
+            return {}
     finally:
         conn.close()
+
+
+def post_file(p, path, size, name, mime, m, on_progress):
+    """Kirim file dari disk ke satu perangkat. Jika koneksi putus, dicoba lagi dan
+    dilanjutkan dari byte terakhir yang diterima; hasilnya dicek dengan SHA-256."""
+    offset, attempts, deadline = 0, 0, None
+    while True:
+        hasher = hashlib.sha256()
+        if offset:
+            hash_prefix(path, offset, hasher)
+        try:
+            res = post_file_once(p, path, size, name, mime, m, offset, hasher, on_progress)
+            break
+        except Rejected:
+            raise
+        except Exception as e:
+            attempts += 1
+            deadline = deadline or time.time() + RETRY_WINDOW
+            if time.time() > deadline:
+                raise
+            if m.get("dir") == "out":
+                S.update_msg(m, retry=attempts)
+            time.sleep(min(2 ** attempts, 10))
+            q = S.peers.get(p["id"]) if p.get("id") else None
+            if q:
+                p = q  # alamat IP bisa berubah
+            off = peer_file_offset(p, m["id"])
+            if off is None:  # penerima tidak terjangkau / versi lama: ulang dari awal
+                offset = 0
+                continue
+            offset = off if 0 <= off <= size else 0
+    sha = res.get("sha256")
+    if sha:  # penerima versi baru: cocokkan checksum sebelum file disimpan
+        ok = sha == hasher.hexdigest()
+        peer_request(p["ip"], p["port"], "POST", "/peer/file-done", {"id": m["id"], "ok": ok}, timeout=30)
+        if not ok:
+            raise IOError(T("checksum_bad"))
+
+
+SEND_LOCK = threading.Lock()
+
+
+def send_paths(target, paths):
+    """Kirim file langsung dari disk (dipakai jendela native): tanpa lewat browser,
+    jadi ukuran file tidak dibatasi dan memori tetap kecil. Satu file per giliran."""
+    with SEND_LOCK:
+        for path in paths:
+            try:
+                if not os.path.isfile(path):
+                    continue
+                name = safe_name(os.path.basename(path))
+                size = os.path.getsize(path)
+                mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            except OSError:
+                continue
+            if target == ALL:
+                targets = S.public_peers()
+            else:
+                p = S.peers.get(target)
+                targets = [dict(p)] if p else []
+            m = {"id": uuid.uuid4().hex, "peer": target, "dir": "out", "type": "file",
+                 "name": name, "size": size, "mime": mime, "ts": now_ms(), "status": "sending",
+                 "path": path}
+            if target == ALL:
+                m["targets"] = [p["name"] for p in targets]
+            S.add_msg(m)
+            if not targets:
+                S.update_msg(m, status="failed", error=T("no_online") if target == ALL else T("offline"))
+                continue
+            total = size * len(targets)
+            prog = {p["id"]: 0 for p in targets}
+            st = {"last": 0.0, "t0": time.time()}
+            lock = threading.Lock()
+
+            def progress(pid, done):
+                with lock:
+                    prog[pid] = done
+                    if time.time() - st["last"] > 0.25:
+                        st["last"] = time.time()
+                        d = sum(prog.values())
+                        S.emit("progress", {"id": m["id"], "done": d, "total": total,
+                                            "speed": d / max(time.time() - st["t0"], 0.001)})
+
+            def one(p):
+                try:
+                    post_file(p, path, size, name, mime, m, lambda d: progress(p["id"], d))
+                    return p["name"], None
+                except Exception as e:
+                    return p["name"], str(e)
+
+            with ThreadPoolExecutor(max_workers=len(targets)) as ex:
+                results = list(ex.map(one, targets))
+            if target == ALL:
+                finish_broadcast(m, results)
+            elif results[0][1] is None:
+                S.update_msg(m, status="sent", retry=None)
+            else:
+                S.update_msg(m, status="failed", error=results[0][1], retry=None)
 
 
 def finish_broadcast(m, results):
@@ -549,11 +693,35 @@ def open_window(fragment=""):
             w.evaluate_js("showAbout()")
         w.show()
         w.restore()
-        w.on_top = True  # bawa ke depan
-        w.on_top = False
+        bring_to_front()  # jangan pakai w.on_top: bisa mengunci thread saat jendela belum pernah tampil
         WIN["visible"] = True
     except Exception:
         open_edge(url)
+
+
+def bring_to_front():
+    """Bawa jendela LanDrop (milik proses ini) ke depan lewat Win32."""
+    try:
+        u = ctypes.WinDLL("user32")
+        pid, found = os.getpid(), []
+        proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def cb(h, _):
+            p = ctypes.c_ulong()
+            u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(p))
+            if p.value == pid and u.IsWindowVisible(ctypes.c_void_p(h)):
+                title = ctypes.create_unicode_buffer(64)
+                cls = ctypes.create_unicode_buffer(64)
+                u.GetWindowTextW(ctypes.c_void_p(h), title, 64)
+                u.GetClassNameW(ctypes.c_void_p(h), cls, 64)
+                if title.value == "LanDrop" and cls.value != "LanDropTrayWindow":
+                    found.append(h)
+            return True
+        u.EnumWindows(proc(cb), None)
+        for h in found:
+            u.SetForegroundWindow(ctypes.c_void_p(h))
+    except Exception:
+        pass
 
 
 def run_window(start_hidden):
@@ -575,6 +743,33 @@ def run_window(start_hidden):
     def set_visible(v):
         return lambda *a: WIN.__setitem__("visible", v)
 
+    def on_drop(e):
+        """File di-drop ke jendela: kirim langsung dari path di disk (tanpa unggah lewat browser)."""
+        files = (e.get("dataTransfer") or {}).get("files") or []
+        paths = [f["pywebviewFullPath"] for f in files if f.get("pywebviewFullPath")]
+        missing = [f.get("name") for f in files if not f.get("pywebviewFullPath")]
+        try:
+            peer = w.evaluate_js("nativeDrop()")
+        except Exception:
+            return
+        if not peer:
+            return
+        if any(os.path.isdir(x) for x in paths):
+            w.evaluate_js("toast(t('noFolders'))")
+        paths = [x for x in paths if os.path.isfile(x)]
+        if paths:
+            threading.Thread(target=send_paths, args=(peer, paths), daemon=True).start()
+        if missing:
+            w.evaluate_js(f"uploadDropped({json.dumps(missing)})")
+
+    def on_loaded(*a):
+        try:
+            from webview.dom import DOMEventHandler
+            w.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+        except Exception:
+            pass
+
+    w.events.loaded += on_loaded
     w.events.closing += on_closing
     w.events.minimized += set_visible(False)
     w.events.restored += set_visible(True)
@@ -591,6 +786,48 @@ def run_window(start_hidden):
     except Exception:
         WIN["window"] = None
         return False
+
+
+def pick_files():
+    """Dialog pilih file Windows (jendela native). None jika tidak tersedia."""
+    w = WIN["window"]
+    if not w:
+        return None
+    import webview
+    kind = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or getattr(webview, "OPEN_DIALOG", 10)
+    try:
+        return list(w.create_file_dialog(kind, allow_multiple=True) or [])
+    except Exception:
+        return None
+
+
+def clipboard_files():
+    """Path file yang disalin (Ctrl+C) di File Explorer."""
+    CF_HDROP = 15
+    u = ctypes.WinDLL("user32")
+    sh = ctypes.WinDLL("shell32")
+    u.GetClipboardData.restype = ctypes.c_void_p
+    u.OpenClipboard.argtypes = [ctypes.c_void_p]
+    sh.DragQueryFileW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p, ctypes.c_uint]
+    sh.DragQueryFileW.restype = ctypes.c_uint
+    paths = []
+    for _ in range(5):
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        return paths
+    try:
+        h = u.GetClipboardData(CF_HDROP)
+        if h:
+            for i in range(sh.DragQueryFileW(h, 0xFFFFFFFF, None, 0)):
+                n = sh.DragQueryFileW(h, i, None, 0)
+                buf = ctypes.create_unicode_buffer(n + 1)
+                sh.DragQueryFileW(h, i, buf, n + 1)
+                paths.append(buf.value)
+    finally:
+        u.CloseClipboard()
+    return paths
 
 
 def request_show_window():
@@ -702,6 +939,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(403, T("bad_key"))
             if path == "/peer/hello":
                 return self.send_json({"id": S.cfg["id"], "name": S.cfg["name"], "version": VERSION})
+            if path == "/peer/file-offset":
+                return self.peer_file_offset(q)
             return self.fail(404, "not found")
         if not self.is_local_ui():
             return self.fail(403, "forbidden")
@@ -789,6 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.peer_text()
             if path == "/peer/file":
                 return self.peer_file()
+            if path == "/peer/file-done":
+                return self.peer_file_done()
             return self.fail(404, "not found")
         if not self.is_local_ui():
             return self.fail(403, "forbidden")
@@ -799,6 +1040,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_send_file(q)
             if path == "/api/settings":
                 return self.api_settings()
+            if path in ("/api/pick-files", "/api/paste-files"):
+                peer = self.read_json().get("peer")
+                if path == "/api/pick-files":
+                    paths = pick_files()
+                    if paths is None:
+                        return self.send_json({"ok": True, "native": False, "count": 0})
+                else:
+                    paths = clipboard_files()
+                paths = [x for x in paths if os.path.isfile(x)]
+                if paths:
+                    threading.Thread(target=send_paths, args=(peer, paths), daemon=True).start()
+                return self.send_json({"ok": True, "native": True, "count": len(paths)})
             if path == "/api/show-window":
                 frag = self.read_json().get("fragment", "")
                 threading.Thread(target=open_window, args=(frag if frag == "#about" else "",),
@@ -1004,20 +1257,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": False, "error": str(e)}, 502)
         # 2) kirim ke semua perangkat bersamaan, progress digabung
         total = length * len(targets)
-        state = {"done": 0, "last": 0.0, "t0": time.time()}
+        prog = {p["id"]: 0 for p in targets}
+        state = {"last": 0.0, "t0": time.time()}
         lock = threading.Lock()
 
-        def on_chunk(n):
+        def on_progress(pid, done):
             with lock:
-                state["done"] += n
+                prog[pid] = done
                 if time.time() - state["last"] > 0.25:
                     state["last"] = time.time()
-                    S.emit("progress", {"id": mid, "done": state["done"], "total": total,
-                                        "speed": state["done"] / max(time.time() - state["t0"], 0.001)})
+                    d = sum(prog.values())
+                    S.emit("progress", {"id": mid, "done": d, "total": total,
+                                        "speed": d / max(time.time() - state["t0"], 0.001)})
 
         def one(p):
             try:
-                post_file(p, path, length, name, mime, m, on_chunk)
+                post_file(p, path, length, name, mime, m, lambda d: on_progress(p["id"], d))
                 return p["name"], None
             except Exception as e:
                 return p["name"], str(e)
@@ -1054,43 +1309,108 @@ class Handler(BaseHTTPRequestHandler):
         maybe_open_window()
 
     def peer_file(self):
+        """Terima file. Pengirim versi baru mengirim X-Offset (lanjutkan transfer yang putus)
+        dan X-Verify (file baru disimpan setelah checksum dicocokkan lewat /peer/file-done)."""
         self.close_connection = True
         pid = self.sender()
         name = safe_name(urllib.parse.unquote(self.headers.get("X-Name", "file")))
         mime = self.headers.get("X-Mime", "application/octet-stream")
         length = int(self.headers.get("Content-Length") or 0)
-        folder = S.cfg["save_dir"]
-        os.makedirs(folder, exist_ok=True)
-        path = unique_path(folder, name)
-        m = S.add_msg({"id": self.headers.get("X-Msg-Id") or uuid.uuid4().hex, "peer": pid,
-                       "dir": "in", "type": "file", "name": os.path.basename(path), "size": length,
-                       "mime": mime, "ts": now_ms(), "status": "receiving", "path": path})
-        maybe_open_window()
+        offset = int(self.headers.get("X-Offset") or 0)
+        total = int(self.headers.get("X-Total") or (offset + length))
+        verify = self.headers.get("X-Verify") == "1"
+        mid = self.headers.get("X-Msg-Id") or uuid.uuid4().hex
+        old = S.find_msg(mid) if verify else None
+        if old and (old.get("dir") != "in" or old.get("peer") != pid or not old.get("path")
+                    or old.get("status") == "received"):
+            old = None
+        if offset:
+            part = old["path"] + ".part" if old else None
+            if not part or not os.path.exists(part) or os.path.getsize(part) != offset:
+                return self.fail(409, T("resume_bad"))
+            m, path = old, old["path"]
+            S.update_msg(m, status="receiving", error=None)
+        elif old:  # pengirim mengulang dari awal
+            m, path = old, old["path"]
+            S.update_msg(m, status="receiving", error=None, size=total)
+        else:
+            folder = S.cfg["save_dir"]
+            os.makedirs(folder, exist_ok=True)
+            path = unique_path(folder, name)
+            m = S.add_msg({"id": mid, "peer": pid, "dir": "in", "type": "file",
+                           "name": os.path.basename(path), "size": total, "mime": mime,
+                           "ts": now_ms(), "status": "receiving", "path": path})
+            maybe_open_window()
         part = path + ".part"
+        hasher = hashlib.sha256() if verify else None
         try:
-            done, last, t0 = 0, 0.0, time.time()
-            with open(part, "wb") as f:
-                while done < length:
-                    chunk = self.rfile.read(min(CHUNK, length - done))
+            if hasher and offset:
+                hash_prefix(part, offset, hasher)
+            done, last, t0 = offset, 0.0, time.time()
+            with open(part, "ab" if offset else "wb") as f:
+                while done < total:
+                    chunk = self.rfile.read(min(CHUNK, total - done))
                     if not chunk:
                         raise IOError(T("conn_cut"))
                     f.write(chunk)
+                    if hasher:
+                        hasher.update(chunk)
                     done += len(chunk)
                     if time.time() - last > 0.25:
                         last = time.time()
-                        S.emit("progress", {"id": m["id"], "done": done, "total": length,
-                                            "speed": done / max(time.time() - t0, 0.001)})
-            os.replace(part, path)
-            S.update_msg(m, status="received")
-            notify_incoming(pid, T("file_received", name=m["name"], mb=length / 1048576))
+                        S.emit("progress", {"id": m["id"], "done": done, "total": total,
+                                            "speed": (done - offset) / max(time.time() - t0, 0.001)})
+            if hasher:  # tunggu konfirmasi checksum dari pengirim
+                return self.send_json({"ok": True, "sha256": hasher.hexdigest()})
+            self.finish_received(m, pid, part, path)
             self.send_json({"ok": True})
         except Exception as e:
+            if not verify:  # pengirim lama tidak bisa melanjutkan: buang sisa file
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+            S.update_msg(m, status="failed", error=str(e))
+            try:
+                self.fail(500, str(e))
+            except Exception:
+                pass
+
+    def finish_received(self, m, pid, part, path):
+        os.replace(part, path)
+        S.update_msg(m, status="received", error=None)
+        notify_incoming(pid, T("file_received", name=m["name"], mb=(m.get("size") or 0) / 1048576))
+
+    def peer_file_done(self):
+        b = self.read_json()
+        pid = self.sender()
+        m = S.find_msg(b.get("id", ""))
+        if not m or m.get("dir") != "in" or m.get("peer") != pid or not m.get("path"):
+            return self.fail(404, "not found")
+        part = m["path"] + ".part"
+        if not os.path.exists(part):
+            return self.fail(404, "not found")
+        if b.get("ok"):
+            self.finish_received(m, pid, part, m["path"])
+        else:
             try:
                 os.remove(part)
             except OSError:
                 pass
-            S.update_msg(m, status="failed", error=str(e))
-            self.fail(500, str(e))
+            S.update_msg(m, status="failed", error=T("checksum_bad"))
+        self.send_json({"ok": True})
+
+    def peer_file_offset(self, q):
+        pid = self.headers.get("X-From", "")
+        m = S.find_msg(q.get("id", ""))
+        off = 0
+        if m and m.get("dir") == "in" and m.get("peer") == pid and m.get("path") \
+                and m.get("status") != "received":
+            try:
+                off = os.path.getsize(m["path"] + ".part")
+            except OSError:
+                off = 0
+        self.send_json({"offset": off})
 
 
 # ---------------------------------------------------------------- install / uninstall

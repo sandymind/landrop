@@ -17,7 +17,8 @@ Once a laptop has LanDrop, you can send newer versions of `LanDrop.exe` to it th
 - Other laptops running LanDrop appear automatically on the left (green dot = online).
 - **Text**: type and press Enter. Click **Copy** on a message to copy it to the clipboard.
 - **Images/screenshots**: press **Ctrl+V** in the chat window (e.g. after Win+Shift+S).
-- **Files**: drag & drop into the chat window, or use the **+** button. No size limit.
+- **Files**: drag & drop into the chat window, use the **+** button, or copy files in File Explorer and press **Ctrl+V**. No size limit — LanDrop reads the file straight from disk, so even multi-GB files don't slow the window down.
+- **Interrupted transfers resume**: if the connection drops (Wi-Fi blip, the other laptop restarts LanDrop), LanDrop reconnects for up to 2 minutes and continues from where it stopped. Every file is checked with SHA-256 before it's saved, so a damaged file is never kept.
 - **Send to all devices**: pick **All devices** at the top of the list. Text, images, and files go to every online laptop at once. If some fail, the message shows ⚠ "Sent to 1/2 devices" (hover to see why).
 - Received files are saved to `Downloads\LanDrop` (changeable in ⚙ Settings).
 - **About LanDrop**: the ⓘ button next to ⚙, or right-click the tray icon → About LanDrop.

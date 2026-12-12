@@ -251,7 +251,7 @@ const STR = {
     offlineHint:'Offline — messages can\'t be sent until the device is online',
     copy:'Copy', copyImg:'Copy image', open:'Open', showInFolder:'Show in folder',
     failed:'Failed', partial:(d,t)=>`⚠ Sent to ${d}/${t} devices`,
-    sendingToN:n=>`Sending to ${n} devices…`, sending:'Sending…', receiving:'Receiving…',
+    sendingToN:n=>`Sending to ${n} devices…`, sending:'Sending…', receiving:'Receiving…', reconnect:n=>`Connection lost — resuming (try ${n})…`,
     sentToCount:n=>`✓ Sent to ${n} device${n>1?'s':''}`, sent:'✓ Sent',
     noMsgs:'No messages yet.<br>Type text, paste (Ctrl+V) an image, or drag a file here.',
     textCopied:'Text copied', imgCopied:'Image copied', fail:e=>`Failed: ${e}`,
@@ -261,7 +261,7 @@ const STR = {
     saved:'Saved', added:'Added, connecting…',
     quitConfirm:'Quit LanDrop? This laptop won\'t receive files until LanDrop is opened again.',
     closedMsg:'LanDrop has been closed. You can close this window.',
-    noNetwork:'no network', pasted:'pasted',
+    noNetwork:'no network', pasted:'pasted', noFolders:'Folders can\'t be sent yet — send the files inside, or zip the folder first.',
     checking:'Checking for updates…', upToDate:'✓ You have the latest version', checkAgain:'Check again',
     newVersion:v=>`New version ${v} is available`, newHint:'Download it, run LanDrop.exe, and choose Yes. Your chats and settings are kept.',
     download:'Download update', whatsNew:'What\'s new', tryAgain:'Try again', updateAvail:'Update available',
@@ -290,7 +290,7 @@ const STR = {
     offlineHint:'Offline — pesan tidak bisa dikirim sampai perangkat online',
     copy:'Salin', copyImg:'Salin gambar', open:'Buka', showInFolder:'Tampilkan di folder',
     failed:'Gagal', partial:(d,t)=>`⚠ Terkirim ke ${d}/${t} perangkat`,
-    sendingToN:n=>`Mengirim ke ${n} perangkat…`, sending:'Mengirim…', receiving:'Menerima…',
+    sendingToN:n=>`Mengirim ke ${n} perangkat…`, sending:'Mengirim…', receiving:'Menerima…', reconnect:n=>`Koneksi putus — melanjutkan (percobaan ${n})…`,
     sentToCount:n=>`✓ Terkirim ke ${n} perangkat`, sent:'✓ Terkirim',
     noMsgs:'Belum ada pesan.<br>Ketik teks, tempel (Ctrl+V) gambar, atau seret file ke sini.',
     textCopied:'Teks disalin', imgCopied:'Gambar disalin', fail:e=>`Gagal: ${e}`,
@@ -300,7 +300,7 @@ const STR = {
     saved:'Tersimpan', added:'Ditambahkan, menghubungkan…',
     quitConfirm:'Keluar dari LanDrop? Laptop ini tidak akan bisa menerima file sampai LanDrop dibuka lagi.',
     closedMsg:'LanDrop sudah ditutup. Jendela ini boleh ditutup.',
-    noNetwork:'tidak ada jaringan', pasted:'tempel',
+    noNetwork:'tidak ada jaringan', pasted:'tempel', noFolders:'Folder belum bisa dikirim — kirim file di dalamnya, atau zip dulu foldernya.',
     checking:'Mengecek update…', upToDate:'✓ Anda memakai versi terbaru', checkAgain:'Cek lagi',
     newVersion:v=>`Versi baru ${v} tersedia`, newHint:'Unduh, jalankan LanDrop.exe, lalu pilih Yes. Chat dan pengaturan tetap tersimpan.',
     download:'Unduh update', whatsNew:'Apa yang baru', tryAgain:'Coba lagi', updateAvail:'Update tersedia',
@@ -418,6 +418,7 @@ function msgHtml(m){
   }
   const status = m.status==='failed' ? `<span class="bad" title="${esc(m.error||'')}">${t('failed')}${m.error?': '+esc(m.error).slice(0,80):''}</span>`
     : m.status==='partial' ? `<span class="warn" title="${esc(m.error||'')}">${t('partial', m.delivered, m.total)}</span>`
+    : m.status==='sending' && m.retry ? t('reconnect', m.retry)
     : m.status==='sending' ? (m.targets ? t('sendingToN', m.targets.length) : t('sending'))
     : m.status==='receiving' ? t('receiving')
     : m.dir==='out' ? (m.peer===ALL ? `<span title="${esc((m.targets||[]).join(', '))}">${t('sentToCount', m.delivered ?? (m.targets||[]).length)}</span>` : t('sent')) : '';
@@ -497,19 +498,47 @@ function autosize(){ input.style.height='auto'; input.style.height=Math.min(inpu
 input.addEventListener('input', autosize);
 input.addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); sendText(); } });
 $('sendBtn').onclick = sendText;
-$('attach').onclick = $('attachTop').onclick = ()=>$('fileInput').click();
+function canSend(){
+  if(!st.current){ toast(t('pickFirst')); return false; }
+  if(!isOnline(st.current)){ toast(offlineMsg()); return false; }
+  return true;
+}
+// Jendela native: file dikirim langsung dari disk oleh aplikasi (tidak diunggah lewat WebView),
+// jadi file sebesar apa pun tidak membuat jendela macet.
+$('attach').onclick = $('attachTop').onclick = async ()=>{
+  if(st.native){
+    if(!canSend()) return;
+    try{ const r = await api('/api/pick-files',{peer:st.current}); if(r.native) return; }catch(e){}
+  }
+  $('fileInput').click();
+};
+let lastDrop = [], dropAck = true, dropInMain = false;
+function nativeDrop(){ dropAck = true; if(!dropInMain) return null; dropInMain = false; return canSend() ? st.current : null; }
+function uploadDropped(names){ const f = lastDrop.filter(x=>names.includes(x.name)); if(f.length) sendFiles(f); }
 $('fileInput').onchange = e=>{ sendFiles([...e.target.files]); e.target.value=''; };
 document.addEventListener('paste', e=>{
   if($('settings').classList.contains('show')) return;
   const files = [...(e.clipboardData?.files||[])];
-  if(files.length){ e.preventDefault(); sendFiles(files); }
+  if(!files.length) return;
+  e.preventDefault();
+  if(!st.native) return sendFiles(files);
+  if(!canSend()) return;
+  // file yang disalin dari Explorer dikirim dari path-nya; gambar/screenshot tetap diunggah
+  api('/api/paste-files',{peer:st.current}).then(r=>{ if(!r.count) sendFiles(files); }).catch(()=>sendFiles(files));
 });
 let dragDepth = 0;
 const main = $('main');
 main.addEventListener('dragenter', e=>{ if(!st.current || !e.dataTransfer.types.includes('Files')) return; e.preventDefault(); dragDepth++; $('drop').classList.add('show'); });
 main.addEventListener('dragover', e=>{ if(st.current) e.preventDefault(); });
 main.addEventListener('dragleave', ()=>{ if(--dragDepth<=0){ dragDepth=0; $('drop').classList.remove('show'); } });
-main.addEventListener('drop', e=>{ e.preventDefault(); dragDepth=0; $('drop').classList.remove('show'); const f=[...e.dataTransfer.files]; if(f.length) sendFiles(f); });
+main.addEventListener('drop', e=>{
+  e.preventDefault(); dragDepth=0; $('drop').classList.remove('show');
+  const f=[...e.dataTransfer.files]; if(!f.length) return;
+  if(!st.native) return sendFiles(f);
+  // aplikasi mengambil path file dari drop ini; cadangan unggah jika tidak ada jawaban
+  lastDrop = f; dropAck = false; dropInMain = true;
+  setTimeout(()=>{ if(!dropAck){ dropAck = true; dropInMain = false; sendFiles(f); } }, 3000);
+});
 window.addEventListener('dragover', e=>e.preventDefault()); window.addEventListener('drop', e=>e.preventDefault());
 
 $('clearBtn').onclick = async ()=>{
