@@ -514,6 +514,14 @@ $('attach').onclick = $('attachTop').onclick = async ()=>{
 };
 let lastDrop = [], dropAck = true, dropInMain = false;
 function nativeDrop(){ dropAck = true; if(!dropInMain) return null; dropInMain = false; return canSend() ? st.current : null; }
+// versi Rust: drag & drop ditangani aplikasi (path file asli), halaman hanya menampilkan overlay
+function nativeDrag(on){ if(on && (!st.current || $('settings').classList.contains('show'))) return; $('drop').classList.toggle('show', !!on); }
+function nativeDropAt(x, y){
+  $('drop').classList.remove('show'); dragDepth = 0;
+  const r = $('main').getBoundingClientRect(), px = x/devicePixelRatio, py = y/devicePixelRatio;
+  if(px < r.left || px > r.right || py < r.top || py > r.bottom) return null;
+  return canSend() ? st.current : null;
+}
 function uploadDropped(names){ const f = lastDrop.filter(x=>names.includes(x.name)); if(f.length) sendFiles(f); }
 $('fileInput').onchange = e=>{ sendFiles([...e.target.files]); e.target.value=''; };
 document.addEventListener('paste', e=>{

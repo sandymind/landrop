@@ -24,6 +24,7 @@ Once a laptop has LanDrop, you can send newer versions of `LanDrop.exe` to it th
 - **About LanDrop**: the ⓘ button next to ⚙, or right-click the tray icon → About LanDrop.
 - **Updates**: LanDrop checks [GitHub Releases](https://github.com/sandymind/landrop/releases) for a newer version. When one is available, a red dot appears on ⓘ and the About dialog offers **Download update** — run the downloaded `LanDrop.exe` and choose **Yes**.
 - LanDrop opens in its own window (Microsoft Edge WebView2, built into Windows 10/11) — no browser tab. If WebView2 is missing, it falls back to an Edge app window.
+- Lightweight: about 5 MB of RAM in the tray; the window's memory is released when you close it.
 - Closing the window doesn't stop LanDrop — it hides to the tray, keeps receiving files, and the ⇄ icon stays in the taskbar tray.
 
 ## Tray icon
@@ -51,6 +52,17 @@ Settings → Apps → **LanDrop** → Uninstall. Received files are not deleted.
 Transfers are not encrypted. Use LanDrop on networks you trust (home, your own hotspot). The pairing key stops others from sending to you, but does not hide transfer contents from someone sniffing the network.
 
 ## Build from source
-Requires Python 3.10+. Run `build.bat` (installs PyInstaller and pywebview in a temporary venv) → output at `dist\LanDrop.exe`.
+LanDrop 2.x is written in **Rust** (folder `rust/`): a ~2 MB EXE that uses about 5 MB of RAM while it sits in the tray. The window (Microsoft Edge WebView2) is only created when you open it and is released again when you close it.
 
-Files: `landrop.py` (server, discovery, installer), `tray.py` (tray icon), `ui.html` (interface), `make_icon.py` (app icon), `sandymind-logo.png` (About dialog).
+Requires the Rust toolchain (MSVC). Then:
+
+```
+cd rust
+cargo build --release
+```
+
+Output: `rust\target\release\landrop.exe` (rename to `LanDrop.exe` if you like). The UI is `ui.html` in the repo root, embedded into the EXE at build time.
+
+Rust files: `main.rs` (startup), `api.rs` (local & peer HTTP routes), `transfer.rs` (send/receive, resume, SHA-256 check), `net.rs` (minimal streaming HTTP), `discovery.rs` (UDP broadcast), `window.rs` (WebView2 window, drag & drop), `tray.rs` (tray icon), `install.rs` (installer/uninstall), `update.rs` (GitHub release check).
+
+The original Python version (1.x: `landrop.py`, `tray.py`, `build.bat`) is still in the repo for reference. Both versions speak the same protocol, so laptops on 1.5/1.6 and 2.x can send to each other.

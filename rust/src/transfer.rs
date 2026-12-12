@@ -1,0 +1,533 @@
+//! Kirim & terima file/teks antar perangkat. Protokol sama dengan versi Python:
+//! POST /peer/file (X-Offset untuk melanjutkan, X-Verify untuk cek SHA-256 lewat /peer/file-done).
+
+use serde_json::{json, Value};
+use crate::hash::Sha256;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::i18n::{t, t0};
+use crate::net::{self, Request, CHUNK};
+use crate::state::{new_id, now_ms, st, Peer};
+
+pub const ALL: &str = "all";
+const RETRY_WINDOW: Duration = Duration::from_secs(120);
+
+pub fn auth_headers() -> Vec<(String, String)> {
+    let c = st().cfg();
+    vec![("X-LanDrop-Auth".into(), st().auth()), ("X-From".into(), c.id),
+         ("X-From-Name".into(), net::quote(&c.name))]
+}
+
+pub fn peer_json(ip: &str, port: u16, method: &str, path: &str, body: Option<&Value>, timeout_s: u64) -> Result<Value, String> {
+    net::http_json(ip, port, method, path, &auth_headers(), body, Duration::from_secs(timeout_s))
+}
+
+pub fn safe_name(name: &str) -> String {
+    let base = name.replace('\\', "/");
+    let base = base.rsplit('/').next().unwrap_or("");
+    let cleaned: String = base.chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim_matches(|c| c == ' ' || c == '.').to_string();
+    let cut: String = cleaned.chars().take(180).collect();
+    if cut.is_empty() { "file".into() } else { cut }
+}
+
+pub fn unique_path(folder: &Path, name: &str) -> PathBuf {
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.into());
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut path = folder.join(name);
+    let mut i = 1;
+    while path.exists() || part_of(&path).exists() {
+        path = folder.join(format!("{stem} ({i}){ext}"));
+        i += 1;
+    }
+    path
+}
+
+pub fn part_of(p: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.part", p.display()))
+}
+
+fn mime_of(name: &str) -> String {
+    mime_guess::from_path(name).first().map(|m| m.to_string()).unwrap_or_else(|| "application/octet-stream".into())
+}
+
+// ---------------------------------------------------------------- kirim
+enum SendErr {
+    Rejected(String), // ditolak penerima: jangan dicoba ulang
+    Retry(String),
+}
+
+fn hash_prefix(path: &Path, mut n: u64, h: &mut Sha256) -> std::io::Result<()> {
+    let mut f = File::open(path)?;
+    let mut buf = vec![0u8; CHUNK];
+    while n > 0 {
+        let k = f.read(&mut buf[..(n.min(CHUNK as u64) as usize)])?;
+        if k == 0 {
+            break;
+        }
+        h.update(&buf[..k]);
+        n -= k as u64;
+    }
+    Ok(())
+}
+
+fn query_offset(p: &Peer, mid: &str) -> Option<u64> {
+    peer_json(&p.ip, p.port, "GET", &format!("/peer/file-offset?id={mid}"), None, 10)
+        .ok()
+        .and_then(|v| v["offset"].as_u64())
+}
+
+struct FileInfo<'a> {
+    path: &'a Path,
+    size: u64,
+    name: &'a str,
+    mime: &'a str,
+    mid: &'a str,
+    ts: u64,
+}
+
+fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
+                  on_progress: &dyn Fn(u64)) -> Result<Value, SendErr> {
+    let retry = |e: std::io::Error| SendErr::Retry(e.to_string());
+    let mut s = net::connect(&p.ip, p.port, Duration::from_secs(60)).map_err(retry)?;
+    let mut hs = auth_headers();
+    hs.extend([
+        ("Content-Type".into(), "application/octet-stream".into()),
+        ("X-Name".into(), net::quote(f.name)),
+        ("X-Mime".into(), f.mime.to_string()),
+        ("X-Msg-Id".into(), f.mid.to_string()),
+        ("X-Ts".into(), f.ts.to_string()),
+        ("X-Total".into(), f.size.to_string()),
+        ("X-Offset".into(), offset.to_string()),
+        ("X-Verify".into(), "1".into()),
+    ]);
+    let head = net::request_head("POST", &net::host_header(&p.ip, p.port), "/peer/file", &hs, f.size - offset);
+    let mut file = File::open(f.path).map_err(|e| SendErr::Rejected(e.to_string()))?;
+    file.seek(SeekFrom::Start(offset)).map_err(retry)?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut done = offset;
+    let res: std::io::Result<()> = (|| {
+        s.write_all(head.as_bytes())?;
+        while done < f.size {
+            let n = file.read(&mut buf[..((f.size - done).min(CHUNK as u64) as usize)])?;
+            if n == 0 {
+                return Err(std::io::Error::other("short"));
+            }
+            s.write_all(&buf[..n])?;
+            hasher.update(&buf[..n]);
+            done += n as u64;
+            on_progress(done);
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        if done < f.size && e.to_string() == "short" {
+            return Err(SendErr::Rejected(t0("file_changed")));
+        }
+        // penerima mungkin menolak lalu menutup koneksi: coba baca alasannya
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        if let Ok(r) = net::read_response(&s) {
+            if r.status >= 400 && r.status != 409 {
+                return Err(SendErr::Rejected(t("rejected", &[("msg", &r.text())])));
+            }
+        }
+        return Err(SendErr::Retry(e.to_string()));
+    }
+    let r = net::read_response(&s).map_err(retry)?;
+    match r.status {
+        200 => Ok(r.json()),
+        409 => Err(SendErr::Retry(r.text())),
+        _ => Err(SendErr::Rejected(t("rejected", &[("msg", &r.text())]))),
+    }
+}
+
+/// Kirim file dari disk ke satu perangkat. Jika koneksi putus: coba lagi selama 2 menit dan
+/// lanjutkan dari byte terakhir yang diterima; hasilnya dicek dengan SHA-256.
+fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -> Result<(), String> {
+    let mut p = p.clone();
+    let (mut offset, mut attempts, mut deadline) = (0u64, 0u32, None::<Instant>);
+    let (res, hasher) = loop {
+        let mut hasher = Sha256::new();
+        if offset > 0 && hash_prefix(f.path, offset, &mut hasher).is_err() {
+            return Err(t0("file_changed"));
+        }
+        match post_file_once(&p, f, offset, &mut hasher, on_progress) {
+            Ok(v) => break (v, hasher),
+            Err(SendErr::Rejected(e)) => return Err(e),
+            Err(SendErr::Retry(e)) => {
+                attempts += 1;
+                let dl = *deadline.get_or_insert_with(|| Instant::now() + RETRY_WINDOW);
+                if Instant::now() > dl {
+                    return Err(e);
+                }
+                if out_msg {
+                    st().update_msg(f.mid, |m| { m.insert("retry".into(), json!(attempts)); });
+                }
+                thread::sleep(Duration::from_secs((1u64 << attempts.min(4)).min(10)));
+                if let Some(q) = st().peer(&p.id) {
+                    p = q; // alamat IP bisa berubah
+                }
+                offset = match query_offset(&p, f.mid) {
+                    Some(o) if o <= f.size => o,
+                    _ => 0, // tidak terjangkau / versi lama: ulang dari awal
+                };
+            }
+        }
+    };
+    if let Some(sha) = res["sha256"].as_str() {
+        // penerima versi baru: cocokkan checksum sebelum file disimpan
+        let ok = sha == hasher.hex();
+        peer_json(&p.ip, p.port, "POST", "/peer/file-done", Some(&json!({"id": f.mid, "ok": ok})), 30)?;
+        if !ok {
+            return Err(t0("checksum_bad"));
+        }
+    }
+    Ok(())
+}
+
+pub fn finish_broadcast(mid: &str, results: &[(String, Option<String>)]) {
+    let ok = results.iter().filter(|r| r.1.is_none()).count();
+    let bad: Vec<String> = results.iter().filter_map(|(n, e)| e.as_ref().map(|e| format!("{n}: {e}"))).collect();
+    let status = if bad.is_empty() { "sent" } else if ok > 0 { "partial" } else { "failed" };
+    let total = results.len();
+    st().update_msg(mid, |m| {
+        m.insert("status".into(), json!(status));
+        m.insert("delivered".into(), json!(ok));
+        m.insert("total".into(), json!(total));
+        m.insert("error".into(), if bad.is_empty() { Value::Null } else { json!(bad.join("; ")) });
+        m.remove("retry");
+    });
+}
+
+/// Kirim satu file (sudah ada di disk) ke perangkat tujuan, paralel jika ke semua perangkat.
+fn deliver(mid: &str, target: &str, targets: Vec<Peer>, path: &Path, size: u64, name: &str, mime: &str, ts: u64) {
+    if targets.is_empty() {
+        st().set_status(mid, "failed", Some(t0(if target == ALL { "no_online" } else { "offline" })));
+        return;
+    }
+    let total = size * targets.len() as u64;
+    let prog = Arc::new(Mutex::new((vec![0u64; targets.len()], Instant::now(), Instant::now() - Duration::from_secs(1))));
+    let results: Vec<(String, Option<String>)> = thread::scope(|sc| {
+        let hs: Vec<_> = targets.iter().enumerate().map(|(i, p)| {
+            let prog = prog.clone();
+            sc.spawn(move || {
+                let fi = FileInfo { path, size, name, mime, mid, ts };
+                let on = move |d: u64| {
+                    let mut g = prog.lock().unwrap();
+                    g.0[i] = d;
+                    if g.2.elapsed() > Duration::from_millis(250) {
+                        g.2 = Instant::now();
+                        let done: u64 = g.0.iter().sum();
+                        let speed = done as f64 / g.1.elapsed().as_secs_f64().max(0.001);
+                        st().emit("progress", json!({"id": mid, "done": done, "total": total, "speed": speed}));
+                    }
+                };
+                (p.name.clone(), post_file(p, &fi, &on, true).err())
+            })
+        }).collect();
+        hs.into_iter().map(|h| h.join().unwrap_or(("?".into(), Some("panic".into())))).collect()
+    });
+    if target == ALL {
+        finish_broadcast(mid, &results);
+    } else {
+        let err = results[0].1.clone();
+        st().update_msg(mid, |m| {
+            m.insert("status".into(), json!(if err.is_none() { "sent" } else { "failed" }));
+            m.insert("error".into(), err.map(Value::from).unwrap_or(Value::Null));
+            m.remove("retry");
+        });
+    }
+}
+
+fn targets_for(target: &str) -> Vec<Peer> {
+    if target == ALL { st().public_peers() } else { st().peer(target).into_iter().collect() }
+}
+
+static SEND_LOCK: Mutex<()> = Mutex::new(());
+
+/// Kirim file langsung dari disk (drop, tombol +, Ctrl+V dari Explorer). Satu file per giliran.
+pub fn send_paths(target: String, paths: Vec<PathBuf>) {
+    thread::spawn(move || {
+        let _g = SEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for path in paths {
+            let Ok(meta) = fs::metadata(&path) else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            let mime = mime_of(&name);
+            let targets = targets_for(&target);
+            let mid = new_id();
+            let ts = now_ms();
+            let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "file", "name": name,
+                               "size": meta.len(), "mime": mime, "ts": ts, "status": "sending",
+                               "path": path.to_string_lossy()});
+            if target == ALL {
+                m["targets"] = json!(targets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+            }
+            st().add_msg(m);
+            deliver(&mid, &target, targets, &path, meta.len(), &name, &mime, ts);
+        }
+    });
+}
+
+/// Upload dari jendela (gambar yang di-paste, atau mode cadangan Edge): simpan dulu ke disk,
+/// lalu dikirim dengan cara yang sama (bisa dilanjutkan bila putus).
+pub fn api_send_file(req: &mut Request) {
+    let target = req.query.get("peer").cloned().unwrap_or_default();
+    let name = safe_name(req.query.get("name").map(|s| s.as_str()).unwrap_or("file"));
+    let mime = req.query.get("mime").cloned().filter(|m| !m.is_empty()).unwrap_or_else(|| "application/octet-stream".into());
+    let length = req.content_length();
+    let targets = targets_for(&target);
+    let mid = new_id();
+    let ts = now_ms();
+    let sent_dir = crate::env().data_dir.join("sent");
+    let _ = fs::create_dir_all(&sent_dir);
+    let path = sent_dir.join(format!("{mid}_{name}"));
+    let keep = mime.starts_with("image/") && length <= 30 * 1024 * 1024;
+    let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "file", "name": name, "size": length,
+                       "mime": mime, "ts": ts, "status": "sending"});
+    if keep {
+        m["path"] = json!(path.to_string_lossy());
+    }
+    if target == ALL {
+        if targets.is_empty() {
+            return req.fail(409, &t0("no_online"));
+        }
+        m["targets"] = json!(targets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+    }
+    st().add_msg(m);
+    let saved: std::io::Result<()> = (|| {
+        let mut f = File::create(&path)?;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = req.read_body(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            f.write_all(&buf[..n])?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = saved {
+        let _ = fs::remove_file(&path);
+        let msg = format!("{}: {e}", t0("upload_cut"));
+        st().set_status(&mid, "failed", Some(msg.clone()));
+        req.close = true;
+        return req.send_json_code(502, &json!({"ok": false, "error": msg}));
+    }
+    req.send_json(json!({"ok": true, "id": mid}));
+    thread::spawn(move || {
+        deliver(&mid, &target, targets, &path, length, &name, &mime, ts);
+        if !keep {
+            let _ = fs::remove_file(&path);
+        }
+    });
+}
+
+pub fn send_text(target: String, text: String) -> Result<String, String> {
+    let targets = targets_for(&target);
+    if target == ALL && targets.is_empty() {
+        return Err(t0("no_online"));
+    }
+    let mid = new_id();
+    let ts = now_ms();
+    let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "text", "text": text, "ts": ts,
+                       "status": "sending"});
+    if target == ALL {
+        m["targets"] = json!(targets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+    }
+    st().add_msg(m);
+    let id = mid.clone();
+    thread::spawn(move || {
+        let body = json!({"id": mid, "text": text, "ts": ts});
+        let results: Vec<(String, Option<String>)> = thread::scope(|sc| {
+            let hs: Vec<_> = targets.iter().map(|p| {
+                let body = &body;
+                sc.spawn(move || (p.name.clone(), peer_json(&p.ip, p.port, "POST", "/peer/text", Some(body), 15).err()))
+            }).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or(("?".into(), Some("panic".into())))).collect()
+        });
+        if target == ALL {
+            finish_broadcast(&mid, &results);
+        } else {
+            let err = results.first().map(|r| r.1.clone()).unwrap_or(Some(t0("offline")));
+            st().set_status(&mid, if err.is_none() { "sent" } else { "failed" }, err);
+        }
+    });
+    Ok(id)
+}
+
+// ---------------------------------------------------------------- terima
+fn sender(req: &Request) -> String {
+    let pid = req.header("X-From").to_string();
+    let name = net::unquote(req.header("X-From-Name"));
+    let name = if name.is_empty() { "?".to_string() } else { name };
+    let ip = req.client.to_string();
+    let port = st().peer(&pid).map(|p| (p.port, p.manual));
+    match port {
+        Some((port, manual)) => st().touch_peer(&pid, &name, &ip, port, manual),
+        None => st().touch_peer(&pid, &name, &ip, crate::env().http_port, false),
+    };
+    pid
+}
+
+pub fn peer_text(req: &mut Request) {
+    let b = req.json();
+    let pid = sender(req);
+    let text = b["text"].as_str().unwrap_or("").to_string();
+    let id = b["id"].as_str().map(String::from).unwrap_or_else(new_id);
+    st().add_msg(json!({"id": id, "peer": pid, "dir": "in", "type": "text", "text": text, "ts": now_ms(),
+                        "status": "received"}));
+    req.send_json(json!({"ok": true}));
+    crate::window::notify_incoming(&pid, &text);
+    crate::window::maybe_open();
+}
+
+fn finish_received(m: &Value, pid: &str, part: &Path, path: &Path) -> std::io::Result<()> {
+    fs::rename(part, path)?;
+    let id = m["id"].as_str().unwrap_or("");
+    st().set_status(id, "received", None);
+    let mb = format!("{:.1}", m["size"].as_f64().unwrap_or(0.0) / 1048576.0);
+    let name = m["name"].as_str().unwrap_or("");
+    crate::window::notify_incoming(pid, &t("file_received", &[("name", name), ("mb", &mb)]));
+    Ok(())
+}
+
+/// Terima file. Pengirim baru mengirim X-Offset (lanjutkan transfer yang putus) dan X-Verify
+/// (file baru disimpan setelah checksum dicocokkan lewat /peer/file-done).
+pub fn peer_file(req: &mut Request) {
+    req.close = true;
+    let pid = sender(req);
+    let name = safe_name(&net::unquote(req.header("X-Name")));
+    let mime = Some(req.header("X-Mime").to_string()).filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "application/octet-stream".into());
+    let length = req.content_length();
+    let offset: u64 = req.header("X-Offset").parse().unwrap_or(0);
+    let total: u64 = req.header("X-Total").parse().unwrap_or(offset + length);
+    let verify = req.header("X-Verify") == "1";
+    let mid = Some(req.header("X-Msg-Id").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(new_id);
+    let old = if verify { st().find_msg(&mid) } else { None }.filter(|m| {
+        m["dir"] == "in" && m["peer"] == pid.as_str() && m["path"].is_string() && m["status"] != "received"
+    });
+    let path: PathBuf;
+    if offset > 0 {
+        let Some(o) = &old else { return req.fail(409, &t0("resume_bad")) };
+        path = PathBuf::from(o["path"].as_str().unwrap_or(""));
+        if fs::metadata(part_of(&path)).map(|m| m.len()).unwrap_or(u64::MAX) != offset {
+            return req.fail(409, &t0("resume_bad"));
+        }
+        st().set_status(&mid, "receiving", None);
+    } else if let Some(o) = &old {
+        path = PathBuf::from(o["path"].as_str().unwrap_or(""));
+        st().update_msg(&mid, |m| {
+            m.insert("status".into(), json!("receiving"));
+            m.insert("error".into(), Value::Null);
+            m.insert("size".into(), json!(total));
+        });
+    } else {
+        let folder = PathBuf::from(st().cfg().save_dir);
+        let _ = fs::create_dir_all(&folder);
+        path = unique_path(&folder, &name);
+        st().add_msg(json!({"id": mid, "peer": pid, "dir": "in", "type": "file",
+                            "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name),
+                            "size": total, "mime": mime, "ts": now_ms(), "status": "receiving",
+                            "path": path.to_string_lossy()}));
+        crate::window::maybe_open();
+    }
+    let part = part_of(&path);
+    let mut hasher = verify.then(Sha256::new);
+    let res: std::io::Result<()> = (|| {
+        if let (Some(h), true) = (hasher.as_mut(), offset > 0) {
+            hash_prefix(&part, offset, h)?;
+        }
+        let mut f = if offset > 0 { OpenOptions::new().append(true).open(&part)? } else { File::create(&part)? };
+        let mut buf = vec![0u8; CHUNK];
+        let (mut done, t0, mut last) = (offset, Instant::now(), Instant::now() - Duration::from_secs(1));
+        while done < total {
+            let want = ((total - done).min(CHUNK as u64)) as usize;
+            let n = req.read_body(&mut buf[..want]).map_err(|_| std::io::Error::other(t0_conn()))?;
+            if n == 0 {
+                return Err(std::io::Error::other(t0_conn()));
+            }
+            f.write_all(&buf[..n])?;
+            if let Some(h) = hasher.as_mut() {
+                h.update(&buf[..n]);
+            }
+            done += n as u64;
+            if last.elapsed() > Duration::from_millis(250) {
+                last = Instant::now();
+                let speed = (done - offset) as f64 / t0.elapsed().as_secs_f64().max(0.001);
+                st().emit("progress", json!({"id": mid, "done": done, "total": total, "speed": speed}));
+            }
+        }
+        f.flush()?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            if let Some(h) = hasher.take() {
+                // tunggu konfirmasi checksum dari pengirim
+                return req.send_json(json!({"ok": true, "sha256": h.hex()}));
+            }
+            let m = st().find_msg(&mid).unwrap_or(Value::Null);
+            match finish_received(&m, &pid, &part, &path) {
+                Ok(()) => req.send_json(json!({"ok": true})),
+                Err(e) => req.fail(500, &e.to_string()),
+            }
+        }
+        Err(e) => {
+            if !verify {
+                let _ = fs::remove_file(&part); // pengirim lama tidak bisa melanjutkan
+            }
+            st().set_status(&mid, "failed", Some(e.to_string()));
+            req.fail(500, &e.to_string());
+        }
+    }
+}
+
+fn t0_conn() -> String {
+    t0("conn_cut")
+}
+
+pub fn peer_file_done(req: &mut Request) {
+    let b = req.json();
+    let pid = sender(req);
+    let id = b["id"].as_str().unwrap_or("");
+    let Some(m) = st().find_msg(id).filter(|m| m["dir"] == "in" && m["peer"] == pid.as_str() && m["path"].is_string()) else {
+        return req.fail(404, "not found");
+    };
+    let path = PathBuf::from(m["path"].as_str().unwrap_or(""));
+    let part = part_of(&path);
+    if !part.exists() {
+        return req.fail(404, "not found");
+    }
+    if b["ok"].as_bool().unwrap_or(false) {
+        if let Err(e) = finish_received(&m, &pid, &part, &path) {
+            return req.fail(500, &e.to_string());
+        }
+    } else {
+        let _ = fs::remove_file(&part);
+        st().set_status(id, "failed", Some(t0("checksum_bad")));
+    }
+    req.send_json(json!({"ok": true}));
+}
+
+pub fn peer_file_offset(req: &mut Request) {
+    let pid = req.header("X-From").to_string();
+    let id = req.query.get("id").cloned().unwrap_or_default();
+    let off = st().find_msg(&id)
+        .filter(|m| m["dir"] == "in" && m["peer"] == pid.as_str() && m["path"].is_string() && m["status"] != "received")
+        .and_then(|m| fs::metadata(part_of(Path::new(m["path"].as_str().unwrap_or("")))).ok())
+        .map(|md| md.len())
+        .unwrap_or(0);
+    req.send_json(json!({"offset": off}));
+}

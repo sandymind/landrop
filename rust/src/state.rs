@@ -1,0 +1,329 @@
+//! Konfigurasi, riwayat chat, daftar perangkat & event real-time (SSE) ke jendela.
+//! Format config.json / history.json sama dengan versi Python, jadi upgrade tetap membawa data lama.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::{env, APP, VERSION};
+
+pub const PEER_TIMEOUT: f64 = 12.0;
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Config {
+    pub id: String,
+    pub name: String,
+    pub key: String,
+    pub save_dir: String,
+    pub open_on_receive: bool,
+    pub lang: String,
+    pub manual: Vec<String>,
+    pub known: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>, // field lain dari versi lain tetap disimpan
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+        Config {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()),
+            key: String::new(),
+            save_dir: Path::new(&home).join("Downloads").join(APP).to_string_lossy().into_owned(),
+            open_on_receive: true,
+            lang: "en".into(),
+            manual: vec![],
+            known: BTreeMap::new(),
+            extra: Map::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Peer {
+    pub id: String,
+    pub name: String,
+    pub ip: String,
+    pub port: u16,
+    pub seen: f64,
+    pub manual: bool,
+}
+
+pub struct Inner {
+    pub cfg: Config,
+    pub history: Vec<Value>,
+    pub peers: BTreeMap<String, Peer>,
+}
+
+pub struct State {
+    inner: Mutex<Inner>,
+    subs: Mutex<Vec<Sender<String>>>,
+    dirty: AtomicBool,
+    pub about_shown: AtomicBool,
+}
+
+static STATE: OnceLock<State> = OnceLock::new();
+
+pub fn st() -> &'static State {
+    STATE.get().expect("state")
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn now_s() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+pub fn sha_hex(s: &str) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, s.as_bytes()).as_ref())
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Bahasa aktif; sebelum state siap (installer), baca dari config.json.
+pub fn current_lang() -> String {
+    if let Some(s) = STATE.get() {
+        return s.lock().cfg.lang.clone();
+    }
+    fs::read_to_string(env().data_dir.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("lang").and_then(|l| l.as_str()).map(String::from))
+        .filter(|l| crate::i18n::LANGS.contains(&l.as_str()))
+        .unwrap_or_else(|| "en".into())
+}
+
+fn load<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
+    serde_json::from_str(&fs::read_to_string(p).ok()?).ok()
+}
+
+fn dump(p: &Path, v: &impl Serialize) {
+    let tmp = p.with_extension("json.tmp");
+    if let Ok(s) = serde_json::to_string(v) {
+        if fs::write(&tmp, s).is_ok() {
+            let _ = fs::rename(&tmp, p);
+        }
+    }
+}
+
+impl State {
+    pub fn init() {
+        let d = &env().data_dir;
+        let _ = fs::create_dir_all(d);
+        let cfg: Config = load(&d.join("config.json")).unwrap_or_default();
+        let mut history: Vec<Value> = load(&d.join("history.json")).unwrap_or_default();
+        for m in history.iter_mut() {
+            let status = m["status"].as_str().unwrap_or("").to_string();
+            if status == "sending" || status == "receiving" {
+                m["status"] = json!("failed");
+            }
+            // sisa transfer putus yang tidak dilanjutkan > 3 hari
+            if m["dir"] == "in" && m["status"] == "failed" {
+                if let Some(p) = m["path"].as_str() {
+                    let part = PathBuf::from(format!("{p}.part"));
+                    if let Ok(meta) = fs::metadata(&part) {
+                        let old = meta.modified().ok().and_then(|t| t.elapsed().ok())
+                            .map(|e| e > Duration::from_secs(3 * 86400)).unwrap_or(false);
+                        if old {
+                            let _ = fs::remove_file(part);
+                        }
+                    }
+                }
+            }
+        }
+        let s = State {
+            inner: Mutex::new(Inner { cfg, history, peers: BTreeMap::new() }),
+            subs: Mutex::new(vec![]),
+            dirty: AtomicBool::new(false),
+            about_shown: AtomicBool::new(false),
+        };
+        let _ = STATE.set(s);
+        st().save_cfg();
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let s = st();
+            if s.dirty.swap(false, Ordering::SeqCst) {
+                let data: Vec<Value> = {
+                    let g = s.lock();
+                    let n = g.history.len();
+                    g.history[n.saturating_sub(5000)..].to_vec()
+                };
+                dump(&env().data_dir.join("history.json"), &data);
+            }
+        });
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn cfg(&self) -> Config {
+        self.lock().cfg.clone()
+    }
+
+    pub fn save_cfg(&self) {
+        let c = self.cfg();
+        dump(&env().data_dir.join("config.json"), &c);
+    }
+
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    // auth: hash dari "kunci pasangan" yang sama di semua laptop
+    pub fn key_tag(&self) -> String {
+        sha_hex(&format!("tag:{}", self.lock().cfg.key))[..12].to_string()
+    }
+
+    pub fn auth(&self) -> String {
+        sha_hex(&format!("auth:{}", self.lock().cfg.key))
+    }
+
+    pub fn has_subscribers(&self) -> bool {
+        !self.subs.lock().unwrap().is_empty()
+    }
+
+    pub fn subscribe(&self, tx: Sender<String>) {
+        self.subs.lock().unwrap().push(tx);
+    }
+
+    pub fn emit(&self, event: &str, data: Value) {
+        let msg = format!("event: {event}\ndata: {data}\n\n");
+        self.subs.lock().unwrap().retain(|tx| tx.send(msg.clone()).is_ok());
+        if event == "peers" || event == "settings" {
+            crate::tray::update_tip();
+        }
+    }
+
+    pub fn me(&self) -> Value {
+        let c = self.cfg();
+        json!({"id": c.id, "name": c.name, "port": env().http_port, "ips": crate::net::local_ips(),
+               "version": VERSION, "tray": crate::tray::is_ok()})
+    }
+
+    pub fn public_peers(&self) -> Vec<Peer> {
+        self.lock().peers.values().cloned().collect()
+    }
+
+    pub fn peer(&self, id: &str) -> Option<Peer> {
+        self.lock().peers.get(id).cloned()
+    }
+
+    pub fn known(&self) -> Value {
+        json!(self.lock().cfg.known)
+    }
+
+    pub fn peers_event(&self) -> Value {
+        json!({"peers": self.public_peers(), "known": self.known()})
+    }
+
+    pub fn settings(&self) -> Value {
+        let c = self.cfg();
+        json!({"name": c.name, "key": c.key, "save_dir": c.save_dir, "open_on_receive": c.open_on_receive,
+               "manual": c.manual, "lang": c.lang, "autostart": crate::install::get_autostart(),
+               "installed": crate::install::is_installed_copy(), "frozen": true})
+    }
+
+    pub fn settings_event(&self) -> Value {
+        json!({"settings": self.settings(), "me": self.me()})
+    }
+
+    pub fn touch_peer(&self, id: &str, name: &str, ip: &str, port: u16, manual: bool) -> bool {
+        let (changed, save) = {
+            let mut g = self.lock();
+            let old = g.peers.get(id).cloned();
+            let changed = match &old {
+                None => true,
+                Some(p) => p.name != name || p.ip != ip || p.port != port,
+            };
+            let manual = manual || old.map(|p| p.manual).unwrap_or(false);
+            g.peers.insert(id.into(), Peer { id: id.into(), name: name.into(), ip: ip.into(), port,
+                                             seen: now_s(), manual });
+            let save = g.cfg.known.get(id).map(|n| n != name).unwrap_or(true);
+            if save {
+                g.cfg.known.insert(id.into(), name.into());
+            }
+            (changed, save)
+        };
+        if save {
+            self.save_cfg();
+        }
+        if changed {
+            self.emit("peers", self.peers_event());
+        }
+        changed
+    }
+
+    pub fn expire_peers(&self) {
+        let cut = now_s() - PEER_TIMEOUT;
+        let gone = {
+            let mut g = self.lock();
+            let before = g.peers.len();
+            g.peers.retain(|_, p| p.seen >= cut);
+            before != g.peers.len()
+        };
+        if gone {
+            self.emit("peers", self.peers_event());
+        }
+    }
+
+    pub fn add_msg(&self, m: Value) -> Value {
+        self.lock().history.push(m.clone());
+        self.mark_dirty();
+        self.emit("msg", m.clone());
+        m
+    }
+
+    /// Ubah pesan berdasarkan id lalu kirim versi barunya ke jendela.
+    pub fn update_msg(&self, id: &str, f: impl FnOnce(&mut Map<String, Value>)) -> Option<Value> {
+        let out = {
+            let mut g = self.lock();
+            let m = g.history.iter_mut().rev().find(|m| m["id"] == id)?;
+            if let Some(o) = m.as_object_mut() {
+                f(o);
+            }
+            m.clone()
+        };
+        self.mark_dirty();
+        self.emit("msg", out.clone());
+        Some(out)
+    }
+
+    pub fn set_status(&self, id: &str, status: &str, error: Option<String>) {
+        self.update_msg(id, |m| {
+            m.insert("status".into(), json!(status));
+            m.insert("error".into(), error.map(Value::from).unwrap_or(Value::Null));
+        });
+    }
+
+    pub fn find_msg(&self, id: &str) -> Option<Value> {
+        self.lock().history.iter().rev().find(|m| m["id"] == id).cloned()
+    }
+
+    pub fn history_tail(&self, n: usize) -> Vec<Value> {
+        let g = self.lock();
+        g.history[g.history.len().saturating_sub(n)..].to_vec()
+    }
+
+    pub fn clear_history(&self, peer: &str) {
+        self.lock().history.retain(|m| m["peer"] != peer);
+        self.mark_dirty();
+        self.emit("cleared", json!({"peer": peer}));
+    }
+}
