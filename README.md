@@ -4,6 +4,25 @@ Chat and send files between Windows laptops on the same network (Wi-Fi/LAN) — 
 
 Made by **Sandy Mind** · [sandymind.my.id](http://sandymind.my.id/) · Support development on [Saweria](https://saweria.co/sandymind) ☕
 
+## What's new in 2.0
+LanDrop 2.0 is rebuilt from scratch in **Rust**:
+
+| | 1.x (Python) | 2.0 (Rust) |
+|---|---|---|
+| EXE size | 13 MB | **~2 MB** |
+| RAM in the tray | ~65 MB | **~5 MB** |
+| RAM while sending a 3 GB file | ~65 MB | **~10 MB** |
+| Window closed | stays in memory | **released** |
+
+- Large files are streamed from disk, never loaded into memory — the window stays responsive with multi-GB files.
+- Interrupted transfers resume, and every file is verified with SHA-256.
+- Fully compatible with LanDrop 1.5 / 1.6: mixed laptops can send to each other, and upgrading keeps your chat history and settings.
+
+## Requirements
+- Windows 10 or 11 (64-bit).
+- Microsoft Edge WebView2 Runtime — already built into Windows 11 and up-to-date Windows 10. Without it, LanDrop opens in an Edge app window instead.
+- All laptops on the same Wi-Fi/LAN.
+
 ## Install on each laptop
 1. Download `LanDrop.exe` from the [latest release](https://github.com/sandymind/landrop/releases/latest) (or build it yourself, see below).
 2. Double-click `LanDrop.exe` → choose **Yes** to install.
@@ -24,7 +43,7 @@ Once a laptop has LanDrop, you can send newer versions of `LanDrop.exe` to it th
 - **About LanDrop**: the ⓘ button next to ⚙, or right-click the tray icon → About LanDrop.
 - **Updates**: LanDrop checks [GitHub Releases](https://github.com/sandymind/landrop/releases) for a newer version. When one is available, a red dot appears on ⓘ and the About dialog offers **Download update** — run the downloaded `LanDrop.exe` and choose **Yes**.
 - LanDrop opens in its own window (Microsoft Edge WebView2, built into Windows 10/11) — no browser tab. If WebView2 is missing, it falls back to an Edge app window.
-- Lightweight: about 5 MB of RAM in the tray; the window's memory is released when you close it.
+- Lightweight: about 5 MB of RAM in the tray; the window and its memory are released when you close it, and created again when you open it.
 - Closing the window doesn't stop LanDrop — it hides to the tray, keeps receiving files, and the ⇄ icon stays in the taskbar tray.
 
 ## Tray icon
@@ -45,6 +64,19 @@ English by default. Switch to **Bahasa Indonesia** in ⚙ Settings → Language;
 - Make sure LanDrop is allowed through the firewall (Windows Security → Firewall → Allow an app). Ports used: TCP 47801 and UDP 47800.
 - Guest/public Wi-Fi often blocks device-to-device traffic ("client isolation"); use your phone's hotspot or another network.
 
+## Where things are stored
+- Program: `%LOCALAPPDATA%\Programs\LanDrop\LanDrop.exe`
+- Settings, chat history, sent-file copies, WebView2 cache: `%APPDATA%\LanDrop`
+- Received files: `Downloads\LanDrop` (changeable in ⚙ Settings). Unfinished transfers are kept as `.part` files so they can resume; you can delete leftover `.part` files safely.
+
+## Command-line options
+| Option | What it does |
+|---|---|
+| `--install` | Install without asking |
+| `--uninstall` | Remove LanDrop (received files are kept) |
+| `--portable` | Run without installing (no shortcuts, no autostart) |
+| `--background` | Start in the tray without opening the window (used at Windows startup) |
+
 ## Uninstall
 Settings → Apps → **LanDrop** → Uninstall. Received files are not deleted.
 
@@ -52,17 +84,32 @@ Settings → Apps → **LanDrop** → Uninstall. Received files are not deleted.
 Transfers are not encrypted. Use LanDrop on networks you trust (home, your own hotspot). The pairing key stops others from sending to you, but does not hide transfer contents from someone sniffing the network.
 
 ## Build from source
-LanDrop 2.x is written in **Rust** (folder `rust/`): a ~2 MB EXE that uses about 5 MB of RAM while it sits in the tray. The window (Microsoft Edge WebView2) is only created when you open it and is released again when you close it.
-
-Requires the Rust toolchain (MSVC). Then:
+Requires the [Rust toolchain](https://rustup.rs/) with the MSVC target (Visual Studio Build Tools, "Desktop development with C++").
 
 ```
 cd rust
 cargo build --release
 ```
 
-Output: `rust\target\release\landrop.exe` (rename to `LanDrop.exe` if you like). The UI is `ui.html` in the repo root, embedded into the EXE at build time.
+Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to share. The UI (`ui.html`), icon and logo in the repo root are embedded into the EXE at build time, so the single EXE is all you need.
 
-Rust files: `main.rs` (startup), `api.rs` (local & peer HTTP routes), `transfer.rs` (send/receive, resume, SHA-256 check), `net.rs` (minimal streaming HTTP), `discovery.rs` (UDP broadcast), `window.rs` (WebView2 window, drag & drop), `tray.rs` (tray icon), `install.rs` (installer/uninstall), `update.rs` (GitHub release check).
+### Project layout
+| Path | Purpose |
+|---|---|
+| `ui.html` | The whole interface (HTML/CSS/JS), shared by all versions |
+| `rust/src/main.rs` | Startup, single instance, command-line options |
+| `rust/src/api.rs` | HTTP routes for the local UI (`/api/*`) and other laptops (`/peer/*`) |
+| `rust/src/transfer.rs` | Sending/receiving text and files, resume, SHA-256 check |
+| `rust/src/net.rs` | Minimal streaming HTTP/1.1 server and client |
+| `rust/src/discovery.rs` | Finding other laptops (UDP broadcast) |
+| `rust/src/state.rs` | Settings, peers, chat history, live events |
+| `rust/src/window.rs` | WebView2 window and native drag & drop |
+| `rust/src/tray.rs` | Tray icon, menu, notifications |
+| `rust/src/install.rs` | Installer, uninstaller, autostart |
+| `rust/src/update.rs` | GitHub release check |
+| `landrop.py`, `tray.py`, `build.bat` | The original Python version (1.x), kept for reference |
 
-The original Python version (1.x: `landrop.py`, `tray.py`, `build.bat`) is still in the repo for reference. Both versions speak the same protocol, so laptops on 1.5/1.6 and 2.x can send to each other.
+### Protocol
+Laptops find each other with a UDP broadcast on port 47800 and talk HTTP on TCP 47801. Requests between laptops carry a hash of the pairing key. The Python (1.5/1.6) and Rust (2.x) versions use the same protocol.
+
+For testing several instances on one PC, set `LANDROP_PORT`, `LANDROP_UDP` and `LANDROP_DATA` to different values and run with `--portable`.
