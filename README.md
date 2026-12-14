@@ -67,7 +67,7 @@ English by default. Switch to **Bahasa Indonesia** in ⚙ Settings → Language;
 ## Where things are stored
 - Program: `%LOCALAPPDATA%\Programs\LanDrop\LanDrop.exe`
 - Settings, chat history, sent-file copies, WebView2 cache: `%APPDATA%\LanDrop`
-- Received files: `Downloads\LanDrop` (changeable in ⚙ Settings). Unfinished transfers are kept as `.part` files so they can resume; you can delete leftover `.part` files safely.
+- Received files: `Downloads\LanDrop` (changeable in ⚙ Settings). Unfinished transfers are kept as `.part` files so they can resume. A `.part` left by a failed transfer that isn't resumed is deleted automatically after 3 days.
 
 ## Command-line options
 | Option | What it does |

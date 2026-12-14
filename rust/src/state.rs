@@ -122,6 +122,25 @@ fn dump(p: &Path, v: &impl Serialize) {
     }
 }
 
+/// Hapus sisa transfer masuk yang gagal dan tidak dilanjutkan > 3 hari.
+/// Hanya .part milik pesan LanDrop sendiri, bukan sembarang .part di folder.
+fn clean_stale_parts(history: &[Value]) {
+    for m in history {
+        if m["dir"] != "in" || m["status"] != "failed" {
+            continue;
+        }
+        let Some(p) = m["path"].as_str() else { continue };
+        let part = PathBuf::from(format!("{p}.part"));
+        let old = fs::metadata(&part).ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e > Duration::from_secs(3 * 86400));
+        if old {
+            let _ = fs::remove_file(part);
+        }
+    }
+}
+
 impl State {
     pub fn init() {
         let d = &env().data_dir;
@@ -133,20 +152,8 @@ impl State {
             if status == "sending" || status == "receiving" {
                 m["status"] = json!("failed");
             }
-            // sisa transfer putus yang tidak dilanjutkan > 3 hari
-            if m["dir"] == "in" && m["status"] == "failed" {
-                if let Some(p) = m["path"].as_str() {
-                    let part = PathBuf::from(format!("{p}.part"));
-                    if let Ok(meta) = fs::metadata(&part) {
-                        let old = meta.modified().ok().and_then(|t| t.elapsed().ok())
-                            .map(|e| e > Duration::from_secs(3 * 86400)).unwrap_or(false);
-                        if old {
-                            let _ = fs::remove_file(part);
-                        }
-                    }
-                }
-            }
         }
+        clean_stale_parts(&history);
         let s = State {
             inner: Mutex::new(Inner { cfg, history, peers: BTreeMap::new() }),
             subs: Mutex::new(vec![]),
@@ -155,9 +162,17 @@ impl State {
         };
         let _ = STATE.set(s);
         st().save_cfg();
-        std::thread::spawn(|| loop {
+        let mut ticks: u64 = 0;
+        std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
             let s = st();
+            ticks += 1;
+            if ticks % (6 * 3600) == 0 {
+                // LanDrop bisa berhari-hari di tray: cek ulang sisa .part tiap 6 jam
+                let failed: Vec<Value> = s.lock().history.iter()
+                    .filter(|m| m["dir"] == "in" && m["status"] == "failed").cloned().collect();
+                clean_stale_parts(&failed);
+            }
             if s.dirty.swap(false, Ordering::SeqCst) {
                 let data: Vec<Value> = {
                     let g = s.lock();
