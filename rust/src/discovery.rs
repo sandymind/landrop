@@ -10,7 +10,7 @@ use crate::{env, net, transfer};
 
 fn packet(reply: bool) -> Vec<u8> {
     let c = st().cfg();
-    json!({"app": "landrop", "v": 1, "id": c.id, "name": c.name, "port": env().http_port,
+    json!({"app": "landrop", "v": 1, "id": c.id, "name": c.name, "host": crate::state::hostname(), "port": env().http_port,
            "kt": st().key_tag(), "reply": reply}).to_string().into_bytes()
 }
 
@@ -55,8 +55,9 @@ pub fn discovery_loop() {
             continue;
         }
         let name: String = d["name"].as_str().unwrap_or("?").chars().take(60).collect();
+        let host: String = d["host"].as_str().unwrap_or("").chars().take(60).collect();
         let port = d["port"].as_u64().unwrap_or(env().http_port as u64) as u16;
-        let is_new = st().touch_peer(id, &name, &addr.ip().to_string(), port, false);
+        let is_new = st().touch_peer(id, &name, &host, &addr.ip().to_string(), port, false);
         if is_new && !d["reply"].as_bool().unwrap_or(false) {
             let _ = sock.send_to(&packet(true), addr);
         }
@@ -73,7 +74,7 @@ pub fn manual_loop() {
             if let Ok(info) = transfer::peer_json(&host, port, "GET", "/peer/hello", None, 3) {
                 let id = info["id"].as_str().unwrap_or("");
                 if !id.is_empty() && id != st().cfg().id {
-                    st().touch_peer(id, info["name"].as_str().unwrap_or(&host), &host, port, true);
+                    st().touch_peer(id, info["name"].as_str().unwrap_or(&host), info["host"].as_str().unwrap_or(""), &host, port, true);
                 }
             }
         }

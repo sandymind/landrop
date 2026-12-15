@@ -163,6 +163,9 @@ input,textarea{font:inherit;color:inherit}
   <div class="head" id="head" hidden>
     <div class="avatar" id="headAvatar"></div>
     <div class="t"><b id="headName"></b><small id="headSub"></small></div>
+    <button class="iconbtn" id="renameBtn" data-i18n-title="rename">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
+    </button>
     <button class="iconbtn" id="attachTop" data-i18n-title="sendFile">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
     </button>
@@ -187,7 +190,7 @@ input,textarea{font:inherit;color:inherit}
     <h3 data-i18n="settings"></h3>
     <div class="field"><label data-i18n="language"></label>
       <select id="sLang"><option value="en">English</option><option value="id">Bahasa Indonesia</option></select></div>
-    <div class="field"><label data-i18n="devName"></label><input type="text" id="sName"></div>
+    <div class="field"><label data-i18n="devName"></label><input type="text" id="sName"><small id="sNameHint"></small></div>
     <div class="field"><label data-i18n="pairKey"></label><input type="password" id="sKey" data-i18n-ph="pairKeyPh">
       <small data-i18n-html="pairKeyHint"></small></div>
     <div class="field"><label data-i18n="saveDir"></label><input type="text" id="sDir"></div>
@@ -233,10 +236,11 @@ const STR = {
     pickDevice:'Pick a device on the left',
     pickDeviceHint:'Open LanDrop on another laptop connected to the same Wi-Fi/LAN.<br>Devices show up automatically within a few seconds.',
     searching:'Looking for devices on the network…<br><br>Make sure LanDrop is open on the other laptop, on the same network, and using the same pairing key.',
-    sendFile:'Send file', clearChat:'Clear chat history', attachTitle:'Send file (or drag & drop / Ctrl+V)',
+    sendFile:'Send file', clearChat:'Clear chat history', rename:'Rename this device (only on this laptop)',
+    aliasPrompt:n=>`Name for this device, shown only on this laptop.\nIts own name: ${n}\nLeave empty to use its own name.`, aliasOf:n=>`Real name: ${n}`, attachTitle:'Send file (or drag & drop / Ctrl+V)',
     inputPh:'Type a message, or Ctrl+V an image/file…  (Enter to send, Shift+Enter for new line)',
     send:'Send', dropHere:'Drop to send',
-    devName:'This device name', pairKey:'Pairing key', pairKeyPh:'(empty)',
+    devName:'This device name', devNameHint:(h,m)=>`Shown on other laptops. Empty = ${m||h}. Computer name: ${h}`, pairKey:'Pairing key', pairKeyPh:'(empty)',
     pairKeyHint:'Use the <b>same</b> key on all your laptops. Only devices with the same key can see and send to each other.',
     saveDir:'Folder for received files', autostart:'Start automatically with Windows',
     openOnReceive:'Open the LanDrop window when a message/file arrives',
@@ -272,10 +276,11 @@ const STR = {
     pickDevice:'Pilih perangkat di kiri',
     pickDeviceHint:'Buka LanDrop di laptop lain yang terhubung ke Wi-Fi/LAN yang sama.<br>Perangkat akan muncul otomatis dalam beberapa detik.',
     searching:'Mencari perangkat di jaringan…<br><br>Pastikan LanDrop terbuka di laptop lain, terhubung ke jaringan yang sama, dan memakai kunci pasangan yang sama.',
-    sendFile:'Kirim file', clearChat:'Hapus riwayat chat', attachTitle:'Kirim file (atau drag & drop / Ctrl+V)',
+    sendFile:'Kirim file', clearChat:'Hapus riwayat chat', rename:'Ganti nama perangkat ini (hanya di laptop ini)',
+    aliasPrompt:n=>`Nama untuk perangkat ini, hanya tampil di laptop ini.\nNama aslinya: ${n}\nKosongkan untuk memakai nama aslinya.`, aliasOf:n=>`Nama asli: ${n}`, attachTitle:'Kirim file (atau drag & drop / Ctrl+V)',
     inputPh:'Ketik pesan, atau Ctrl+V gambar/file…  (Enter kirim, Shift+Enter baris baru)',
     send:'Kirim', dropHere:'Lepaskan untuk mengirim',
-    devName:'Nama perangkat ini', pairKey:'Kunci pasangan', pairKeyPh:'(kosong)',
+    devName:'Nama perangkat ini', devNameHint:(h,m)=>`Tampil di laptop lain. Kosong = ${m||h}. Nama komputer: ${h}`, pairKey:'Kunci pasangan', pairKeyPh:'(kosong)',
     pairKeyHint:'Isi kunci yang <b>sama</b> di semua laptop Anda. Hanya perangkat dengan kunci yang sama yang bisa saling melihat dan mengirim.',
     saveDir:'Folder file yang diterima', autostart:'Jalankan otomatis saat Windows menyala',
     openOnReceive:'Buka jendela LanDrop saat ada pesan/file masuk',
@@ -324,7 +329,7 @@ function applyLang(lang){
 }
 
 const $ = id => document.getElementById(id);
-const st = { me:null, peers:{}, known:{}, history:[], current:null, progress:{}, unread:{}, settings:{} };
+const st = { me:null, peers:{}, known:{}, aliases:{}, history:[], current:null, progress:{}, unread:{}, settings:{} };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const initials = n => (n||'?').split(/[\s\-_]+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('') || '?';
 const fmtSize = b => b < 1024 ? b+' B' : b < 1048576 ? (b/1024).toFixed(1)+' KB' : b < 1073741824 ? (b/1048576).toFixed(1)+' MB' : (b/1073741824).toFixed(2)+' GB';
@@ -345,13 +350,15 @@ const ALL = 'all';
 const ALL_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
 const onlineCount = ()=>Object.keys(st.peers).length;
 const isOnline = id => id===ALL ? onlineCount()>0 : !!st.peers[id];
-function peerName(id){ return id===ALL ? t('allDevices') : (st.peers[id]?.name || st.known[id] || t('device')); }
+const realName = id => st.peers[id]?.name || st.known[id] || t('device');
+function peerName(id){ return id===ALL ? t('allDevices') : (st.aliases[id] || realName(id)); }
 function avatarHtml(id){
   return id===ALL ? `<div class="avatar all">${ALL_ICON}</div>`
     : `<div class="avatar">${esc(initials(peerName(id)))}<span class="dot ${st.peers[id]?'on':''}"></span></div>`;
 }
 function peerRow(id, sub){
-  return `<button class="peer ${id===st.current?'active':''}" data-id="${esc(id)}">${avatarHtml(id)}
+  const h = st.peers[id]?.host, tip = id===ALL ? '' : [st.aliases[id] ? realName(id) : '', h].filter(Boolean).join(' · ');
+  return `<button class="peer ${id===st.current?'active':''}" data-id="${esc(id)}" title="${esc(tip)}">${avatarHtml(id)}
       <div class="info"><b>${esc(peerName(id))}</b><small>${esc(sub)}</small></div>
       ${st.unread[id]?`<span class="badge">${st.unread[id]}</span>`:''}</button>`;
 }
@@ -383,11 +390,13 @@ function renderHead(){
   $('headName').textContent = peerName(id);
   $('headAvatar').outerHTML = avatarHtml(id).replace('<div class="avatar', '<div id="headAvatar" class="avatar');
   if(id===ALL){
-    const names = Object.values(st.peers).map(p=>p.name);
+    const names = Object.keys(st.peers).map(peerName);
     $('headSub').textContent = names.length ? t('sentToNames', names.length, names.join(', ')) : t('noOnline');
   } else {
-    $('headSub').textContent = p ? `Online · ${p.ip}` : t('offlineHint');
+    const extra = [st.aliases[id] ? t('aliasOf', realName(id)) : '', p?.host && p.host!==peerName(id) ? p.host : ''].filter(Boolean);
+    $('headSub').textContent = p ? ['Online', ...extra, p.ip].join(' · ') : [t('offlineHint'), ...extra].join(' · ');
   }
+  $('renameBtn').hidden = id===ALL;
   $('sendBtn').disabled = !isOnline(id);
 }
 
@@ -549,6 +558,12 @@ main.addEventListener('drop', e=>{
 });
 window.addEventListener('dragover', e=>e.preventDefault()); window.addEventListener('drop', e=>e.preventDefault());
 
+$('renameBtn').onclick = async ()=>{
+  const id = st.current; if(!id || id===ALL) return;
+  const v = prompt(t('aliasPrompt', realName(id)), st.aliases[id] || realName(id));
+  if(v===null) return;
+  await api('/api/alias', {id, alias: v.trim()===realName(id) ? '' : v.trim()}).catch(e=>toast(e.message));
+};
 $('clearBtn').onclick = async ()=>{
   if(!st.current || !confirm(t('clearConfirm', peerName(st.current)))) return;
   await api('/api/clear',{peer:st.current});
@@ -558,7 +573,8 @@ $('clearBtn').onclick = async ()=>{
 function fillSettings(){
   const s = st.settings;
   $('sLang').value = LANG;
-  $('sName').value = st.me?.name||''; $('sKey').value = s.key||''; $('sDir').value = s.save_dir||'';
+  $('sName').value = st.me?.name||''; $('sName').placeholder = st.me?.model||st.me?.host||'';
+  $('sNameHint').textContent = st.me?.host ? t('devNameHint', st.me.host, st.me.model) : ''; $('sKey').value = s.key||''; $('sDir').value = s.save_dir||'';
   $('sAuto').checked = !!s.autostart; $('sOpen').checked = !!s.open_on_receive;
   $('manualList').innerHTML = (s.manual||[]).map(a=>`<span class="chip">${esc(a)}<button data-rm="${esc(a)}">✕</button></span>`).join('');
   $('manualList').querySelectorAll('button').forEach(b=>b.onclick=async()=>{ const r=await api('/api/settings',{remove_manual:b.dataset.rm}); st.settings=r.settings; fillSettings(); });
@@ -632,7 +648,7 @@ $('quitBtn').onclick = async ()=>{
 };
 
 // ---------- realtime
-function setPeers(d){ st.peers = Object.fromEntries(d.peers.map(p=>[p.id,p])); st.known = d.known||st.known; renderPeers(); renderHead(); }
+function setPeers(d){ st.peers = Object.fromEntries(d.peers.map(p=>[p.id,p])); st.known = d.known||st.known; st.aliases = d.aliases||st.aliases; renderPeers(); renderHead(); }
 function notify(m){
   if(st.native) return;  // jendela native: notifikasi lewat tray icon
   if(!document.hidden && st.current===m.peer) return;
@@ -645,9 +661,9 @@ document.addEventListener('click', ()=>{ if(!st.native && 'Notification' in wind
 
 async function boot(){
   const s = await api('/api/state');
-  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.native = !!s.native;
+  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.native = !!s.native;
   st.peers = Object.fromEntries(s.peers.map(p=>[p.id,p]));
-  $('myName').textContent = s.me.name;
+  $('myName').textContent = s.me.name; $('myName').title = s.me.host||'';
   applyLang(s.settings.lang);
   if(location.hash==='#about' || s.show_about) showAbout();
   else if(!upd) checkUpdate(false);  // cek diam-diam: titik merah di ⓘ jika ada versi baru

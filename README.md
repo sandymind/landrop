@@ -34,6 +34,8 @@ Once a laptop has LanDrop, you can send newer versions of `LanDrop.exe` to it th
 
 ## Usage
 - Other laptops running LanDrop appear automatically on the left (green dot = online).
+- **Device names**: each laptop shows up by its model, read from the BIOS (e.g. *Asus ROG GL503VM*), with the Windows computer name (e.g. *DESKTOP-IR84H5U*) next to it in the chat header. Change the name in ⚙ Settings; leave it empty to go back to the model name.
+- **Rename a device for yourself**: click ✎ at the top of a chat to give that device your own name (e.g. *Office laptop*). The alias is only shown on your laptop.
 - **Text**: type and press Enter. Click **Copy** on a message to copy it to the clipboard.
 - **Images/screenshots**: press **Ctrl+V** in the chat window (e.g. after Win+Shift+S).
 - **Files**: drag & drop into the chat window, use the **+** button, or copy files in File Explorer and press **Ctrl+V**. No size limit — LanDrop reads the file straight from disk, so even multi-GB files don't slow the window down.

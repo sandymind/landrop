@@ -26,6 +26,8 @@ pub struct Config {
     pub lang: String,
     pub manual: Vec<String>,
     pub known: BTreeMap<String, String>,
+    /// Nama panggilan lokal untuk perangkat lain (id -> alias), hanya tampil di laptop ini.
+    pub aliases: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>, // field lain dari versi lain tetap disimpan
 }
@@ -35,13 +37,14 @@ impl Default for Config {
         let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
         Config {
             id: uuid::Uuid::new_v4().simple().to_string(),
-            name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()),
+            name: device_model().unwrap_or_else(hostname),
             key: String::new(),
             save_dir: Path::new(&home).join("Downloads").join(APP).to_string_lossy().into_owned(),
             open_on_receive: true,
             lang: "en".into(),
             manual: vec![],
             known: BTreeMap::new(),
+            aliases: BTreeMap::new(),
             extra: Map::new(),
         }
     }
@@ -51,6 +54,8 @@ impl Default for Config {
 pub struct Peer {
     pub id: String,
     pub name: String,
+    /// Nama komputer Windows (kosong untuk versi lama yang belum mengirimnya).
+    pub host: String,
     pub ip: String,
     pub port: u16,
     pub seen: f64,
@@ -122,6 +127,66 @@ fn dump(p: &Path, v: &impl Serialize) {
     }
 }
 
+pub fn hostname() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
+}
+
+/// Nama model laptop dari BIOS, mis. "Asus ROG GL503VM", "Lenovo ThinkPad T480", "HP Pavilion 14".
+pub fn device_model() -> Option<String> {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS").ok()?;
+    let get = |n: &str| -> String {
+        let v: String = k.get_value(n).unwrap_or_default();
+        let v = v.trim().to_string();
+        let l = v.to_lowercase();
+        let junk = ["o.e.m", "oem", "default string", "system product", "system manufacturer", "system version",
+                    "not applicable", "not specified", "to be filled", "none", "undefined", "type1", "chassis"];
+        if l.is_empty() || l.len() < 2 || junk.iter().any(|j| l.contains(j))
+            || l.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ' ') {
+            String::new()
+        } else {
+            v
+        }
+    };
+    let manu = get("SystemManufacturer");
+    let family = get("SystemFamily");
+    let product = get("SystemProductName");
+    let version = get("SystemVersion");
+    let ml = manu.to_lowercase();
+    let brand = if ml.contains("asus") { "Asus".to_string() }
+        else if ml.contains("hewlett") || ml == "hp" || ml.starts_with("hp ") { "HP".into() }
+        else if ml.contains("dell") { "Dell".into() }
+        else if ml.contains("lenovo") { "Lenovo".into() }
+        else if ml.contains("acer") { "Acer".into() }
+        else if ml.contains("micro-star") || ml.contains("msi") { "MSI".into() }
+        else if ml.contains("microsoft") { "Microsoft".into() }
+        else if ml.contains("samsung") { "Samsung".into() }
+        else if ml.contains("toshiba") || ml.contains("dynabook") { "Dynabook".into() }
+        else if ml.contains("gigabyte") { "Gigabyte".into() }
+        else if ml.contains("huawei") { "Huawei".into() }
+        else if ml.contains("apple") { "Apple".into() }
+        else {
+            manu.split_whitespace().next().unwrap_or("").trim_end_matches([',', '.']).to_string()
+        };
+    // Lenovo menaruh nama dagang di SystemVersion; SystemProductName hanya kode tipe mesin.
+    let mut model = if brand == "Lenovo" && !version.is_empty() { version.clone() } else { product.clone() };
+    if model.is_empty() {
+        return None;
+    }
+    let low = model.to_lowercase();
+    let fl = family.to_lowercase();
+    if !family.is_empty() && family.len() <= 20 && !family.contains('_') && !low.contains(&fl)
+        && fl != brand.to_lowercase() && !fl.contains(&low) {
+        model = format!("{family} {model}");
+    }
+    let full = if brand.is_empty() || model.to_lowercase().starts_with(&brand.to_lowercase()) {
+        model
+    } else {
+        format!("{brand} {model}")
+    };
+    Some(full.chars().take(60).collect())
+}
+
 /// Hapus sisa transfer masuk yang gagal dan tidak dilanjutkan > 3 hari.
 /// Hanya .part milik pesan LanDrop sendiri, bukan sembarang .part di folder.
 fn clean_stale_parts(history: &[Value]) {
@@ -145,7 +210,13 @@ impl State {
     pub fn init() {
         let d = &env().data_dir;
         let _ = fs::create_dir_all(d);
-        let cfg: Config = load(&d.join("config.json")).unwrap_or_default();
+        let mut cfg: Config = load(&d.join("config.json")).unwrap_or_default();
+        // Nama lama = nama komputer bawaan (belum pernah diganti) -> pakai nama model laptop.
+        if cfg.name.eq_ignore_ascii_case(&hostname()) {
+            if let Some(m) = device_model() {
+                cfg.name = m;
+            }
+        }
         let mut history: Vec<Value> = load(&d.join("history.json")).unwrap_or_default();
         for m in history.iter_mut() {
             let status = m["status"].as_str().unwrap_or("").to_string();
@@ -228,7 +299,7 @@ impl State {
 
     pub fn me(&self) -> Value {
         let c = self.cfg();
-        json!({"id": c.id, "name": c.name, "port": env().http_port, "ips": crate::net::local_ips(),
+        json!({"id": c.id, "name": c.name, "host": hostname(), "model": device_model(), "port": env().http_port, "ips": crate::net::local_ips(),
                "version": VERSION, "tray": crate::tray::is_ok()})
     }
 
@@ -245,7 +316,30 @@ impl State {
     }
 
     pub fn peers_event(&self) -> Value {
-        json!({"peers": self.public_peers(), "known": self.known()})
+        json!({"peers": self.public_peers(), "known": self.known(), "aliases": self.lock().cfg.aliases})
+    }
+
+    /// Nama yang ditampilkan: alias lokal, lalu nama yang dikirim perangkat itu.
+    pub fn label(&self, id: &str) -> String {
+        let g = self.lock();
+        g.cfg.aliases.get(id).cloned()
+            .or_else(|| g.peers.get(id).map(|p| p.name.clone()))
+            .or_else(|| g.cfg.known.get(id).cloned())
+            .unwrap_or_else(|| "LanDrop".into())
+    }
+
+    pub fn set_alias(&self, id: &str, alias: &str) {
+        {
+            let mut g = self.lock();
+            let a: String = alias.trim().chars().take(60).collect();
+            if a.is_empty() {
+                g.cfg.aliases.remove(id);
+            } else {
+                g.cfg.aliases.insert(id.into(), a);
+            }
+        }
+        self.save_cfg();
+        self.emit("peers", self.peers_event());
     }
 
     pub fn settings(&self) -> Value {
@@ -259,16 +353,16 @@ impl State {
         json!({"settings": self.settings(), "me": self.me()})
     }
 
-    pub fn touch_peer(&self, id: &str, name: &str, ip: &str, port: u16, manual: bool) -> bool {
+    pub fn touch_peer(&self, id: &str, name: &str, host: &str, ip: &str, port: u16, manual: bool) -> bool {
         let (changed, save) = {
             let mut g = self.lock();
             let old = g.peers.get(id).cloned();
             let changed = match &old {
                 None => true,
-                Some(p) => p.name != name || p.ip != ip || p.port != port,
+                Some(p) => p.name != name || p.host != host || p.ip != ip || p.port != port,
             };
             let manual = manual || old.map(|p| p.manual).unwrap_or(false);
-            g.peers.insert(id.into(), Peer { id: id.into(), name: name.into(), ip: ip.into(), port,
+            g.peers.insert(id.into(), Peer { id: id.into(), name: name.into(), host: host.into(), ip: ip.into(), port,
                                              seen: now_s(), manual });
             let save = g.cfg.known.get(id).map(|n| n != name).unwrap_or(true);
             if save {

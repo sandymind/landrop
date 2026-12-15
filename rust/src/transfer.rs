@@ -20,7 +20,8 @@ const RETRY_WINDOW: Duration = Duration::from_secs(120);
 pub fn auth_headers() -> Vec<(String, String)> {
     let c = st().cfg();
     vec![("X-LanDrop-Auth".into(), st().auth()), ("X-From".into(), c.id),
-         ("X-From-Name".into(), net::quote(&c.name))]
+         ("X-From-Name".into(), net::quote(&c.name)),
+         ("X-From-Host".into(), net::quote(&crate::state::hostname()))]
 }
 
 pub fn peer_json(ip: &str, port: u16, method: &str, path: &str, body: Option<&Value>, timeout_s: u64) -> Result<Value, String> {
@@ -230,7 +231,7 @@ fn deliver(mid: &str, target: &str, targets: Vec<Peer>, path: &Path, size: u64, 
                         st().emit("progress", json!({"id": mid, "done": done, "total": total, "speed": speed}));
                     }
                 };
-                (p.name.clone(), post_file(p, &fi, &on, true).err())
+                (st().label(&p.id), post_file(p, &fi, &on, true).err())
             })
         }).collect();
         hs.into_iter().map(|h| h.join().unwrap_or(("?".into(), Some("panic".into())))).collect()
@@ -271,7 +272,7 @@ pub fn send_paths(target: String, paths: Vec<PathBuf>) {
                                "size": meta.len(), "mime": mime, "ts": ts, "status": "sending",
                                "path": path.to_string_lossy()});
             if target == ALL {
-                m["targets"] = json!(targets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+                m["targets"] = json!(targets.iter().map(|p| st().label(&p.id)).collect::<Vec<_>>());
             }
             st().add_msg(m);
             deliver(&mid, &target, targets, &path, meta.len(), &name, &mime, ts);
@@ -302,7 +303,7 @@ pub fn api_send_file(req: &mut Request) {
         if targets.is_empty() {
             return req.fail(409, &t0("no_online"));
         }
-        m["targets"] = json!(targets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+        m["targets"] = json!(targets.iter().map(|p| st().label(&p.id)).collect::<Vec<_>>());
     }
     st().add_msg(m);
     let saved: std::io::Result<()> = (|| {
@@ -343,7 +344,7 @@ pub fn send_text(target: String, text: String) -> Result<String, String> {
     let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "text", "text": text, "ts": ts,
                        "status": "sending"});
     if target == ALL {
-        m["targets"] = json!(targets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+        m["targets"] = json!(targets.iter().map(|p| st().label(&p.id)).collect::<Vec<_>>());
     }
     st().add_msg(m);
     let id = mid.clone();
@@ -352,7 +353,7 @@ pub fn send_text(target: String, text: String) -> Result<String, String> {
         let results: Vec<(String, Option<String>)> = thread::scope(|sc| {
             let hs: Vec<_> = targets.iter().map(|p| {
                 let body = &body;
-                sc.spawn(move || (p.name.clone(), peer_json(&p.ip, p.port, "POST", "/peer/text", Some(body), 15).err()))
+                sc.spawn(move || (st().label(&p.id), peer_json(&p.ip, p.port, "POST", "/peer/text", Some(body), 15).err()))
             }).collect();
             hs.into_iter().map(|h| h.join().unwrap_or(("?".into(), Some("panic".into())))).collect()
         });
@@ -372,10 +373,14 @@ fn sender(req: &Request) -> String {
     let name = net::unquote(req.header("X-From-Name"));
     let name = if name.is_empty() { "?".to_string() } else { name };
     let ip = req.client.to_string();
-    let port = st().peer(&pid).map(|p| (p.port, p.manual));
-    match port {
-        Some((port, manual)) => st().touch_peer(&pid, &name, &ip, port, manual),
-        None => st().touch_peer(&pid, &name, &ip, crate::env().http_port, false),
+    let host = net::unquote(req.header("X-From-Host"));
+    let known = st().peer(&pid).map(|p| (p.port, p.manual, p.host));
+    match known {
+        Some((port, manual, old_host)) => {
+            let host = if host.is_empty() { old_host } else { host };
+            st().touch_peer(&pid, &name, &host, &ip, port, manual)
+        }
+        None => st().touch_peer(&pid, &name, &host, &ip, crate::env().http_port, false),
     };
     pid
 }

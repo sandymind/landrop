@@ -24,7 +24,7 @@ pub fn handle(req: &mut Request) {
         return match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/peer/hello") => {
                 let c = st().cfg();
-                req.send_json(json!({"id": c.id, "name": c.name, "version": crate::VERSION}))
+                req.send_json(json!({"id": c.id, "name": c.name, "host": crate::state::hostname(), "version": crate::VERSION}))
             }
             ("GET", "/peer/file-offset") => transfer::peer_file_offset(req),
             ("POST", "/peer/text") => transfer::peer_text(req),
@@ -78,7 +78,7 @@ fn get(req: &mut Request) {
         "/api/ping" => req.send_json(json!({"app": APP, "id": st().cfg().id})),
         "/api/state" => {
             let show_about = !st().about_shown.swap(true, std::sync::atomic::Ordering::SeqCst);
-            req.send_json(json!({"me": st().me(), "peers": st().public_peers(), "known": st().known(),
+            req.send_json(json!({"me": st().me(), "peers": st().public_peers(), "known": st().known(), "aliases": st().lock().cfg.aliases.clone(),
                                  "history": st().history_tail(3000), "settings": st().settings(),
                                  "show_about": show_about, "native": window::is_native()}))
         }
@@ -152,6 +152,15 @@ fn post(req: &mut Request) {
         }
         "/api/send-file" => transfer::api_send_file(req),
         "/api/settings" => settings(req),
+        "/api/alias" => {
+            let b = req.json();
+            let id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            if id.is_empty() {
+                return req.fail(400, "id");
+            }
+            st().set_alias(&id, b.get("alias").and_then(Value::as_str).unwrap_or(""));
+            req.send_json(json!({"ok": true}))
+        }
         "/api/pick-files" | "/api/paste-files" => {
             let peer = req.json()["peer"].as_str().unwrap_or("").to_string();
             let paths: Vec<PathBuf> = if path == "/api/pick-files" {
@@ -221,7 +230,9 @@ fn settings(req: &mut Request) {
     let s = |k: &str| b.get(k).and_then(Value::as_str).map(|v| v.trim().to_string());
     {
         let mut g = st().lock();
-        if let Some(n) = s("name").filter(|n| !n.is_empty()) {
+        if let Some(n) = s("name") {
+            // dikosongkan = kembali ke nama model laptop (atau nama komputer)
+            let n = if n.is_empty() { crate::state::device_model().unwrap_or_else(crate::state::hostname) } else { n };
             g.cfg.name = n.chars().take(60).collect();
         }
         if let Some(k) = b.get("key").and_then(Value::as_str) {

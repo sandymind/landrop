@@ -68,7 +68,7 @@ pub fn maybe_open() {
 /// Notifikasi balon jika jendela LanDrop sedang tidak terlihat.
 pub fn notify_incoming(pid: &str, text: &str) {
     if tray::is_ok() && !visible() {
-        let name = st().lock().cfg.known.get(pid).cloned().unwrap_or_else(|| "LanDrop".into());
+        let name = st().label(pid);
         tray::balloon(&name, text);
     }
 }
