@@ -1,8 +1,9 @@
 //! HP lewat browser: laptop menampilkan QR berisi link ber-token. HP membuka /m dan bisa
 //! chat & kirim/terima file dengan laptop ini, tanpa install aplikasi.
 //!
-//! Keamanan: token (dari QR) disimpan di cookie HttpOnly + SameSite=Strict, jadi website lain
-//! tidak bisa memakai sesi HP. "Link baru" di laptop mengganti token dan memutus semua HP.
+//! Keamanan: token (dari QR) disimpan di cookie HttpOnly + SameSite=Lax: ikut saat link dibuka
+//! dari aplikasi kamera/scanner, tapi tidak ikut pada POST/fetch dari website lain.
+//! Bukan Strict: link dari aplikasi lain dianggap lintas situs, cookie Strict tidak terkirim. "Link baru" di laptop mengganti token dan memutus semua HP.
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -102,10 +103,8 @@ pub fn handle(req: &mut Request) {
         if let Some(t) = req.query.get("t").cloned() {
             return link(req, &t);
         }
-        return match authed(req) {
-            Some(_) => req.send_bytes(200, "text/html; charset=utf-8", M_HTML.as_bytes(), "Cache-Control: no-store\r\n"),
-            None => expired(req),
-        };
+        // Halaman tidak berisi rahasia; HP tanpa cookie berlaku melihat "link tidak berlaku" dari API.
+        return req.send_bytes(200, "text/html; charset=utf-8", M_HTML.as_bytes(), "Cache-Control: no-store\r\n");
     }
     if path == "/m/icon.ico" {
         return req.send_bytes(200, "image/x-icon", crate::api::ICON, "Cache-Control: max-age=3600\r\n");
@@ -162,16 +161,18 @@ pub fn handle(req: &mut Request) {
     }
 }
 
-/// Link dari QR: simpan token di cookie, lalu buang token dari alamat.
+/// Link dari QR: simpan token di cookie dan langsung tampilkan halaman (tanpa redirect:
+/// redirect dari navigasi lintas situs bisa membuat cookie tidak ikut). Token dibuang dari
+/// alamat oleh halaman sendiri (history.replaceState).
 fn link(req: &mut Request, t: &str) {
     if token().is_empty() || t != token() {
         return expired(req);
     }
     let old = cookie(req, "ldp");
     let pid = if valid_pid(&old) { old } else { format!("{PREFIX}{}", &new_id()[..16]) };
-    let attrs = format!("Path=/m; Max-Age={COOKIE_AGE}; HttpOnly; SameSite=Strict");
-    let extra = format!("Location: /m\r\nCache-Control: no-store\r\nSet-Cookie: ldt={t}; {attrs}\r\nSet-Cookie: ldp={pid}; {attrs}\r\n");
-    req.send_bytes(302, "text/plain", b"", &extra);
+    let attrs = format!("Path=/m; Max-Age={COOKIE_AGE}; HttpOnly; SameSite=Lax");
+    let extra = format!("Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nSet-Cookie: ldt={t}; {attrs}\r\nSet-Cookie: ldp={pid}; {attrs}\r\n");
+    req.send_bytes(200, "text/html; charset=utf-8", M_HTML.as_bytes(), &extra);
 }
 
 fn expired(req: &mut Request) {

@@ -71,6 +71,7 @@ textarea:focus{border-color:var(--accent)}
 <div class="lightbox" id="lightbox"><img id="lightImg" alt=""></div>
 <div class="relink" id="relink"><div><div style="font-size:44px">⇄</div><h2 id="relinkT"></h2><p id="relinkP"></p></div></div>
 <script>
+if(location.search) history.replaceState(null, '', '/m');  // buang token dari alamat
 const L = {
   en:{connected:'Connected to laptop', offline:'Reconnecting…', ph:'Message', empty:'Send text, photos and files to this laptop.<br>Files from the laptop appear here.',
       download:'Download', save:'Save', copy:'Copy', copied:'Copied', sending:'Sending…', sent:'Sent', failed:'Failed', fromLaptop:'From laptop',
