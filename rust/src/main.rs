@@ -8,6 +8,7 @@ mod hash;
 mod i18n;
 mod install;
 mod net;
+mod phone;
 mod state;
 mod transfer;
 mod tray;

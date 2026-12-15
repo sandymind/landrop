@@ -56,7 +56,7 @@ pub fn part_of(p: &Path) -> PathBuf {
     PathBuf::from(format!("{}.part", p.display()))
 }
 
-fn mime_of(name: &str) -> String {
+pub fn mime_of(name: &str) -> String {
     mime_guess::from_path(name).first().map(|m| m.to_string()).unwrap_or_else(|| "application/octet-stream".into())
 }
 
@@ -271,6 +271,12 @@ pub fn send_paths(target: String, paths: Vec<PathBuf>) {
             let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "file", "name": name,
                                "size": meta.len(), "mime": mime, "ts": ts, "status": "sending",
                                "path": path.to_string_lossy()});
+            if crate::phone::is_phone(&target) {
+                // HP mengambil file ini sendiri lewat browser
+                m["status"] = json!("sent");
+                st().add_msg(m);
+                continue;
+            }
             if target == ALL {
                 m["targets"] = json!(targets.iter().map(|p| st().label(&p.id)).collect::<Vec<_>>());
             }
@@ -293,7 +299,8 @@ pub fn api_send_file(req: &mut Request) {
     let sent_dir = crate::env().data_dir.join("sent");
     let _ = fs::create_dir_all(&sent_dir);
     let path = sent_dir.join(format!("{mid}_{name}"));
-    let keep = mime.starts_with("image/") && length <= 30 * 1024 * 1024;
+    let to_phone = crate::phone::is_phone(&target);
+    let keep = to_phone || (mime.starts_with("image/") && length <= 30 * 1024 * 1024);
     let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "file", "name": name, "size": length,
                        "mime": mime, "ts": ts, "status": "sending"});
     if keep {
@@ -326,6 +333,10 @@ pub fn api_send_file(req: &mut Request) {
         return req.send_json_code(502, &json!({"ok": false, "error": msg}));
     }
     req.send_json(json!({"ok": true, "id": mid}));
+    if to_phone {
+        st().set_status(&mid, "sent", None);
+        return;
+    }
     thread::spawn(move || {
         deliver(&mid, &target, targets, &path, length, &name, &mime, ts);
         if !keep {
@@ -343,6 +354,11 @@ pub fn send_text(target: String, text: String) -> Result<String, String> {
     let ts = now_ms();
     let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "text", "text": text, "ts": ts,
                        "status": "sending"});
+    if crate::phone::is_phone(&target) {
+        m["status"] = json!("sent");
+        st().add_msg(m);
+        return Ok(mid);
+    }
     if target == ALL {
         m["targets"] = json!(targets.iter().map(|p| st().label(&p.id)).collect::<Vec<_>>());
     }
@@ -397,7 +413,7 @@ pub fn peer_text(req: &mut Request) {
     crate::window::maybe_open();
 }
 
-fn finish_received(m: &Value, pid: &str, part: &Path, path: &Path) -> std::io::Result<()> {
+pub fn finish_received(m: &Value, pid: &str, part: &Path, path: &Path) -> std::io::Result<()> {
     fs::rename(part, path)?;
     let id = m["id"].as_str().unwrap_or("");
     st().set_status(id, "received", None);

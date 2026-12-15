@@ -13,7 +13,7 @@ use crate::state::st;
 use crate::{install, transfer, update, window, winutil, APP};
 
 const UI_HTML: &str = include_str!("../../ui.html");
-const ICON: &[u8] = include_bytes!("../../icon.ico");
+pub const ICON: &[u8] = include_bytes!("../../icon.ico");
 const LOGO: &[u8] = include_bytes!("../../sandymind-logo.png");
 
 pub fn handle(req: &mut Request) {
@@ -32,6 +32,9 @@ pub fn handle(req: &mut Request) {
             ("POST", "/peer/file-done") => transfer::peer_file_done(req),
             _ => req.fail(404, "not found"),
         };
+    }
+    if req.path == "/m" || req.path.starts_with("/m/") {
+        return crate::phone::handle(req);
     }
     if !is_local_ui(req) {
         return req.fail(403, "forbidden");
@@ -78,7 +81,7 @@ fn get(req: &mut Request) {
         "/api/ping" => req.send_json(json!({"app": APP, "id": st().cfg().id})),
         "/api/state" => {
             let show_about = !st().about_shown.swap(true, std::sync::atomic::Ordering::SeqCst);
-            req.send_json(json!({"me": st().me(), "peers": st().public_peers(), "known": st().known(), "aliases": st().lock().cfg.aliases.clone(),
+            req.send_json(json!({"me": st().me(), "peers": st().public_peers(), "known": st().known(), "aliases": st().lock().cfg.aliases.clone(), "phones": crate::phone::online(),
                                  "history": st().history_tail(3000), "settings": st().settings(),
                                  "show_about": show_about, "native": window::is_native()}))
         }
@@ -90,6 +93,21 @@ fn get(req: &mut Request) {
             }
         }
         "/api/events" => sse(req),
+        "/api/phone" => {
+            let ips = crate::net::local_ips();
+            let urls: Vec<String> = ips.iter().map(|ip| crate::phone::link_url(ip)).collect();
+            req.send_json(json!({"ips": ips, "urls": urls}))
+        }
+        "/api/phone-qr" => {
+            let ip = req.query.get("ip").cloned().unwrap_or_default();
+            if !crate::net::local_ips().contains(&ip) {
+                return req.fail(404, "ip");
+            }
+            match crate::phone::qr_svg(&crate::phone::link_url(&ip)) {
+                Some(svg) => req.send_bytes(200, "image/svg+xml", svg.as_bytes(), "Cache-Control: no-store\r\n"),
+                None => req.fail(500, "qr"),
+            }
+        }
         p if p.starts_with("/api/file/") => {
             let id = p.rsplit('/').next().unwrap_or("");
             let m = st().find_msg(id);
@@ -152,6 +170,12 @@ fn post(req: &mut Request) {
         }
         "/api/send-file" => transfer::api_send_file(req),
         "/api/settings" => settings(req),
+        "/api/phone-reset" => {
+            st().lock().cfg.phone_token = crate::phone::new_token();
+            st().save_cfg();
+            crate::phone::kick_all();
+            req.send_json(json!({"ok": true}))
+        }
         "/api/alias" => {
             let b = req.json();
             let id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();

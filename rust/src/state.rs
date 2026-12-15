@@ -28,6 +28,8 @@ pub struct Config {
     pub known: BTreeMap<String, String>,
     /// Nama panggilan lokal untuk perangkat lain (id -> alias), hanya tampil di laptop ini.
     pub aliases: BTreeMap<String, String>,
+    /// Token untuk HP lewat browser (isi QR code). Diganti = semua HP terputus.
+    pub phone_token: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>, // field lain dari versi lain tetap disimpan
 }
@@ -45,6 +47,7 @@ impl Default for Config {
             manual: vec![],
             known: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            phone_token: String::new(),
             extra: Map::new(),
         }
     }
@@ -211,6 +214,9 @@ impl State {
         let d = &env().data_dir;
         let _ = fs::create_dir_all(d);
         let mut cfg: Config = load(&d.join("config.json")).unwrap_or_default();
+        if cfg.phone_token.is_empty() {
+            cfg.phone_token = crate::phone::new_token();
+        }
         // Nama lama = nama komputer bawaan (belum pernah diganti) -> pakai nama model laptop.
         if cfg.name.eq_ignore_ascii_case(&hostname()) {
             if let Some(m) = device_model() {
@@ -292,6 +298,7 @@ impl State {
     pub fn emit(&self, event: &str, data: Value) {
         let msg = format!("event: {event}\ndata: {data}\n\n");
         self.subs.lock().unwrap().retain(|tx| tx.send(msg.clone()).is_ok());
+        crate::phone::on_event(event, &data);
         if event == "peers" || event == "settings" {
             crate::tray::update_tip();
         }
@@ -316,7 +323,8 @@ impl State {
     }
 
     pub fn peers_event(&self) -> Value {
-        json!({"peers": self.public_peers(), "known": self.known(), "aliases": self.lock().cfg.aliases})
+        json!({"peers": self.public_peers(), "known": self.known(), "aliases": self.lock().cfg.aliases,
+               "phones": crate::phone::online()})
     }
 
     /// Nama yang ditampilkan: alias lokal, lalu nama yang dikirim perangkat itu.

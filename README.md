@@ -48,6 +48,18 @@ Once a laptop has LanDrop, you can send newer versions of `LanDrop.exe` to it th
 - Lightweight: about 5 MB of RAM in the tray; the window and its memory are released when you close it, and created again when you open it.
 - Closing the window doesn't stop LanDrop — it hides to the tray, keeps receiving files, and the ⇄ icon stays in the taskbar tray.
 
+## Phones (Android & iPhone)
+No app needed — phones use their browser:
+1. On the laptop, click the **phone button** (next to ⓘ). A QR code appears.
+2. Connect the phone to the **same Wi-Fi** and scan the QR code with its camera.
+3. Open the link. The phone appears in the laptop's device list, and you can chat and send photos/files both ways.
+
+- Files from the laptop show a **Download** button on the phone; the laptop shows *Ready on phone* / *Downloaded on phone*.
+- Messages and files sent to a phone wait until LanDrop is opened in the phone's browser again.
+- Scanning the same QR code again later (or reopening the page) continues the same chat.
+- **New QR code (disconnect phones)** in that dialog makes the old QR code stop working and disconnects all phones. Anyone with the current QR code can send to this laptop, so don't share a photo of it.
+- Keep the phone screen on while it's sending a large file; phones may stop the browser in the background.
+
 ## Tray icon
 - **Left-click** the ⇄ tray icon: open the LanDrop window.
 - **Right-click**: open the received files folder, see how many devices are online, toggle start with Windows, or **Quit**.
@@ -93,7 +105,7 @@ cd rust
 cargo build --release
 ```
 
-Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to share. The UI (`ui.html`), icon and logo in the repo root are embedded into the EXE at build time, so the single EXE is all you need.
+Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to share. The UI (`ui.html`, `m.html` for phones), icon and logo in the repo root are embedded into the EXE at build time, so the single EXE is all you need.
 
 ### Project layout
 | Path | Purpose |
@@ -109,6 +121,7 @@ Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to shar
 | `rust/src/tray.rs` | Tray icon, menu, notifications |
 | `rust/src/install.rs` | Installer, uninstaller, autostart |
 | `rust/src/update.rs` | GitHub release check |
+| `rust/src/phone.rs`, `m.html` | Phones via browser: QR link, phone page, upload/download |
 | `landrop.py`, `tray.py`, `build.bat` | The original Python version (1.x), kept for reference |
 
 ### Protocol

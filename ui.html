@@ -105,6 +105,12 @@ input,textarea{font:inherit;color:inherit}
 .lightbox.show{display:grid}
 .lightbox img{max-width:94vw;max-height:94vh}
 .avatar.all{background:var(--accent);color:#fff}
+.avatar.ph{background:#334155;color:#cbd5e1}
+.modal.phone{width:min(430px,92vw)}
+.modal.phone .qr{display:grid;place-items:center;margin:4px 0 14px}
+.modal.phone .qr img{width:230px;height:230px;border-radius:12px;background:#fff}
+.modal.phone ol{margin:0 0 10px;padding-left:20px;line-height:1.6}
+.modal.phone .url{display:block;color:var(--muted);word-break:break-all;user-select:all;font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
 .peer-sep{height:1px;background:var(--line);margin:6px 10px}
 .meta .warn{color:#c47f00}
 .about{text-align:center;width:min(420px,92vw);padding:30px 28px 22px}
@@ -141,6 +147,9 @@ input,textarea{font:inherit;color:inherit}
   <div class="me">
     <div class="logo">⇄</div>
     <div class="who"><b id="myName">LanDrop</b><small id="myIp"></small></div>
+    <button class="iconbtn" id="phoneBtn" data-i18n-title="phoneBtn">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+    </button>
     <button class="iconbtn" id="aboutBtn" data-i18n-title="about">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
     </button>
@@ -210,6 +219,21 @@ input,textarea{font:inherit;color:inherit}
     <small style="color:var(--muted);display:block;margin-top:12px" id="ver"></small>
   </div>
 </div>
+<div class="modal-bg" id="phone">
+  <div class="modal phone">
+    <h3 data-i18n="phoneTitle"></h3>
+    <div class="qr"><img id="qrImg" alt="QR"></div>
+    <div class="field" id="ipField" hidden><label data-i18n="phoneNet"></label><select id="ipSel"></select></div>
+    <ol data-i18n-html="phoneSteps"></ol>
+    <small class="url" id="phoneUrl"></small>
+    <small data-i18n="phoneNote" style="color:var(--muted);display:block;margin-top:8px"></small>
+    <div class="btns">
+      <button class="btn" id="phoneReset" data-i18n="phoneReset"></button>
+      <span style="flex:1"></span>
+      <button class="btn primary" id="closePhone" data-i18n="close"></button>
+    </div>
+  </div>
+</div>
 <div class="modal-bg" id="about">
   <div class="modal about">
     <img class="sm-logo" src="/sandymind-logo.png" alt="Sandy Mind">
@@ -236,6 +260,12 @@ const STR = {
     pickDevice:'Pick a device on the left',
     pickDeviceHint:'Open LanDrop on another laptop connected to the same Wi-Fi/LAN.<br>Devices show up automatically within a few seconds.',
     searching:'Looking for devices on the network…<br><br>Make sure LanDrop is open on the other laptop, on the same network, and using the same pairing key.',
+    phoneBtn:'Connect a phone', phoneTitle:'Connect a phone',
+    phoneSteps:'<li>Connect the phone to the <b>same Wi-Fi</b> as this laptop.</li><li>Scan this QR code with the phone camera.</li><li>Open the link — chat and send files from the phone browser, no app needed.</li>',
+    phoneNet:'Network', phoneNote:'The phone stays connected while LanDrop is open in its browser. Anyone with this QR code can send to this laptop.',
+    phoneReset:'New QR code (disconnect phones)', phoneResetConfirm:'Make a new QR code? Phones that are connected now must scan again.',
+    phoneLabel:'Phone', phoneOn:'Phone · connected', phoneOff:'Phone · not open — messages wait until LanDrop is opened on the phone',
+    phoneReady:'✓ Ready on phone', phoneGot:'✓ Downloaded on phone', phoneNoIp:'This laptop isn\'t connected to a network.',
     sendFile:'Send file', clearChat:'Clear chat history', rename:'Rename this device (only on this laptop)',
     aliasPrompt:n=>`Name for this device, shown only on this laptop.\nIts own name: ${n}\nLeave empty to use its own name.`, aliasOf:n=>`Real name: ${n}`, attachTitle:'Send file (or drag & drop / Ctrl+V)',
     inputPh:'Type a message, or Ctrl+V an image/file…  (Enter to send, Shift+Enter for new line)',
@@ -276,6 +306,12 @@ const STR = {
     pickDevice:'Pilih perangkat di kiri',
     pickDeviceHint:'Buka LanDrop di laptop lain yang terhubung ke Wi-Fi/LAN yang sama.<br>Perangkat akan muncul otomatis dalam beberapa detik.',
     searching:'Mencari perangkat di jaringan…<br><br>Pastikan LanDrop terbuka di laptop lain, terhubung ke jaringan yang sama, dan memakai kunci pasangan yang sama.',
+    phoneBtn:'Hubungkan HP', phoneTitle:'Hubungkan HP',
+    phoneSteps:'<li>Sambungkan HP ke <b>Wi-Fi yang sama</b> dengan laptop ini.</li><li>Pindai QR code ini dengan kamera HP.</li><li>Buka link-nya — chat dan kirim file dari browser HP, tanpa install aplikasi.</li>',
+    phoneNet:'Jaringan', phoneNote:'HP tetap terhubung selama LanDrop terbuka di browser-nya. Siapa pun yang punya QR code ini bisa mengirim ke laptop ini.',
+    phoneReset:'QR code baru (putuskan HP)', phoneResetConfirm:'Buat QR code baru? HP yang sedang terhubung harus memindai ulang.',
+    phoneLabel:'HP', phoneOn:'HP · terhubung', phoneOff:'HP · tidak terbuka — pesan menunggu sampai LanDrop dibuka di HP',
+    phoneReady:'✓ Siap di HP', phoneGot:'✓ Sudah diunduh di HP', phoneNoIp:'Laptop ini tidak terhubung ke jaringan.',
     sendFile:'Kirim file', clearChat:'Hapus riwayat chat', rename:'Ganti nama perangkat ini (hanya di laptop ini)',
     aliasPrompt:n=>`Nama untuk perangkat ini, hanya tampil di laptop ini.\nNama aslinya: ${n}\nKosongkan untuk memakai nama aslinya.`, aliasOf:n=>`Nama asli: ${n}`, attachTitle:'Kirim file (atau drag & drop / Ctrl+V)',
     inputPh:'Ketik pesan, atau Ctrl+V gambar/file…  (Enter kirim, Shift+Enter baris baru)',
@@ -329,7 +365,7 @@ function applyLang(lang){
 }
 
 const $ = id => document.getElementById(id);
-const st = { me:null, peers:{}, known:{}, aliases:{}, history:[], current:null, progress:{}, unread:{}, settings:{} };
+const st = { me:null, peers:{}, known:{}, aliases:{}, phones:[], history:[], current:null, progress:{}, unread:{}, settings:{} };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const initials = n => (n||'?').split(/[\s\-_]+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('') || '?';
 const fmtSize = b => b < 1024 ? b+' B' : b < 1048576 ? (b/1024).toFixed(1)+' KB' : b < 1073741824 ? (b/1048576).toFixed(1)+' MB' : (b/1073741824).toFixed(2)+' GB';
@@ -349,11 +385,16 @@ async function api(path, body){
 const ALL = 'all';
 const ALL_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
 const onlineCount = ()=>Object.keys(st.peers).length;
-const isOnline = id => id===ALL ? onlineCount()>0 : !!st.peers[id];
+const isPhone = id => typeof id==='string' && id.startsWith('ph_');
+const phoneOnline = id => st.phones.includes(id);
+// HP selalu bisa dikirimi: pesan/file menunggu sampai HP membuka LanDrop
+const isOnline = id => id===ALL ? onlineCount()>0 : isPhone(id) ? true : !!st.peers[id];
+const PHONE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>';
 const realName = id => st.peers[id]?.name || st.known[id] || t('device');
 function peerName(id){ return id===ALL ? t('allDevices') : (st.aliases[id] || realName(id)); }
 function avatarHtml(id){
   return id===ALL ? `<div class="avatar all">${ALL_ICON}</div>`
+    : isPhone(id) ? `<div class="avatar ph">${PHONE_ICON}<span class="dot ${phoneOnline(id)?'on':''}"></span></div>`
     : `<div class="avatar">${esc(initials(peerName(id)))}<span class="dot ${st.peers[id]?'on':''}"></span></div>`;
 }
 function peerRow(id, sub){
@@ -363,18 +404,19 @@ function peerRow(id, sub){
       ${st.unread[id]?`<span class="badge">${st.unread[id]}</span>`:''}</button>`;
 }
 function renderPeers(){
-  const ids = new Set([...Object.keys(st.peers), ...st.history.map(m=>m.peer)]);
+  const ids = new Set([...Object.keys(st.peers), ...st.phones, ...st.history.map(m=>m.peer)]);
   ids.delete(ALL);
   const lastTs = {};
   for(const m of st.history) lastTs[m.peer] = Math.max(lastTs[m.peer]||0, m.ts);
-  const list = [...ids].filter(Boolean).sort((a,b)=> (!!st.peers[b]-!!st.peers[a]) || ((lastTs[b]||0)-(lastTs[a]||0)));
+  const live = id => !!st.peers[id] || phoneOnline(id);
+  const list = [...ids].filter(Boolean).sort((a,b)=> (live(b)-live(a)) || ((lastTs[b]||0)-(lastTs[a]||0)));
   if(!list.length){ $('peers').innerHTML = `<div class="empty-peers">${t('searching')}</div>`; return; }
   const n = onlineCount();
   const allRow = (n || st.history.some(m=>m.peer===ALL))
     ? peerRow(ALL, n ? t('sendToN', n) : t('noOnline')) + '<div class="peer-sep"></div>' : '';
   $('peers').innerHTML = allRow + list.map(id=>{
     const p = st.peers[id], last = [...st.history].reverse().find(m=>m.peer===id);
-    const sub = last ? (last.type==='text' ? last.text : '📎 '+last.name) : (p ? p.ip : '');
+    const sub = last ? (last.type==='text' ? last.text : '📎 '+last.name) : (p ? p.ip : isPhone(id) ? t('phoneLabel') : '');
     return peerRow(id, sub);
   }).join('');
   document.querySelectorAll('.peer').forEach(b=>b.onclick=()=>select(b.dataset.id));
@@ -393,6 +435,10 @@ function renderHead(){
     const names = Object.keys(st.peers).map(peerName);
     $('headSub').textContent = names.length ? t('sentToNames', names.length, names.join(', ')) : t('noOnline');
   } else {
+    if(isPhone(id)){
+      $('headSub').textContent = [phoneOnline(id) ? t('phoneOn') : t('phoneOff'), st.aliases[id] ? t('aliasOf', realName(id)) : ''].filter(Boolean).join(' · ');
+      $('renameBtn').hidden = false; $('sendBtn').disabled = false; return;
+    }
     const extra = [st.aliases[id] ? t('aliasOf', realName(id)) : '', p?.host && p.host!==peerName(id) ? p.host : ''].filter(Boolean);
     $('headSub').textContent = p ? ['Online', ...extra, p.ip].join(' · ') : [t('offlineHint'), ...extra].join(' · ');
   }
@@ -430,6 +476,7 @@ function msgHtml(m){
     : m.status==='sending' && m.retry ? t('reconnect', m.retry)
     : m.status==='sending' ? (m.targets ? t('sendingToN', m.targets.length) : t('sending'))
     : m.status==='receiving' ? t('receiving')
+    : m.dir==='out' && isPhone(m.peer) && m.type==='file' ? (m.fetched ? t('phoneGot') : t('phoneReady'))
     : m.dir==='out' ? (m.peer===ALL ? `<span title="${esc((m.targets||[]).join(', '))}">${t('sentToCount', m.delivered ?? (m.targets||[]).length)}</span>` : t('sent')) : '';
   return `<div class="row ${m.dir}" id="m-${m.id}">${body}<div class="meta"><span>${fmtTime(m.ts)}</span>${status?`<span>${status}</span>`:''}${acts.join('')}</div></div>`;
 }
@@ -637,6 +684,29 @@ function showAbout(){
   if(!upd || upd.error) checkUpdate(false); else renderUpdate();
 }
 $('aboutBtn').onclick = showAbout;
+
+// ---------- HP lewat browser
+async function showPhone(keepIp){
+  const r = await api('/api/phone').catch(()=>null); if(!r) return;
+  const sel = $('ipSel'), prev = keepIp ? sel.value : '';
+  // jaringan rumah/kantor biasa (192.168.x) diutamakan daripada VPN
+  const rank = ip => ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : 2;
+  const ips = r.ips.map((ip,i)=>({ip, url:r.urls[i]})).sort((a,b)=>rank(a.ip)-rank(b.ip));
+  if(!ips.length){ $('qrImg').removeAttribute('src'); $('phoneUrl').textContent = t('phoneNoIp'); }
+  else {
+    sel.innerHTML = ips.map(x=>`<option value="${esc(x.ip)}">${esc(x.ip)}</option>`).join('');
+    if(prev && ips.some(x=>x.ip===prev)) sel.value = prev;
+    $('ipField').hidden = ips.length < 2;
+    const cur = ips.find(x=>x.ip===sel.value) || ips[0];
+    $('qrImg').src = '/api/phone-qr?ip='+encodeURIComponent(cur.ip)+'&_='+Date.now();
+    $('phoneUrl').textContent = cur.url;
+  }
+  $('phone').classList.add('show');
+}
+$('phoneBtn').onclick = ()=>showPhone(false);
+$('ipSel').onchange = ()=>showPhone(true);
+$('closePhone').onclick = ()=>$('phone').classList.remove('show');
+$('phoneReset').onclick = async ()=>{ if(!confirm(t('phoneResetConfirm'))) return; await api('/api/phone-reset',{}).catch(()=>{}); showPhone(true); };
 $('closeAbout').onclick = ()=>{ $('about').classList.remove('show'); if(location.hash==='#about') history.replaceState(null,'',location.pathname); };
 $('about').addEventListener('click', e=>{ if(e.target.id==='about') $('closeAbout').onclick(); });
 document.querySelectorAll('#about [data-link]').forEach(b=>b.onclick=()=>api('/api/open-url',{link:b.dataset.link}).catch(err=>toast(t('fail', err.message))));
@@ -648,7 +718,7 @@ $('quitBtn').onclick = async ()=>{
 };
 
 // ---------- realtime
-function setPeers(d){ st.peers = Object.fromEntries(d.peers.map(p=>[p.id,p])); st.known = d.known||st.known; st.aliases = d.aliases||st.aliases; renderPeers(); renderHead(); }
+function setPeers(d){ st.peers = Object.fromEntries(d.peers.map(p=>[p.id,p])); st.known = d.known||st.known; st.aliases = d.aliases||st.aliases; st.phones = d.phones||[]; renderPeers(); renderHead(); }
 function notify(m){
   if(st.native) return;  // jendela native: notifikasi lewat tray icon
   if(!document.hidden && st.current===m.peer) return;
@@ -661,7 +731,7 @@ document.addEventListener('click', ()=>{ if(!st.native && 'Notification' in wind
 
 async function boot(){
   const s = await api('/api/state');
-  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.native = !!s.native;
+  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.phones = s.phones||[]; st.native = !!s.native;
   st.peers = Object.fromEntries(s.peers.map(p=>[p.id,p]));
   $('myName').textContent = s.me.name; $('myName').title = s.me.host||'';
   applyLang(s.settings.lang);

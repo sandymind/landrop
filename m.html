@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en" translate="no" class="notranslate">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="google" content="notranslate">
+<meta name="theme-color" content="#1b1f26">
+<title>LanDrop</title>
+<link rel="icon" href="/m/icon.ico">
+<style>
+:root{--bg:#15181d;--panel:#1b1f26;--line:#2a303a;--text:#e8eaed;--muted:#9aa1ab;--accent:#3b82f6;--mine:#2563eb;--ok:#22c55e;--bad:#ef4444;--warn:#f59e0b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column;font-size:15px}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;padding-top:calc(10px + env(safe-area-inset-top));background:var(--panel);border-bottom:1px solid var(--line)}
+.logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#38bdf8,#2563eb);display:grid;place-items:center;color:#fff;font-size:20px;flex:none}
+.who{flex:1;min-width:0}.who b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who small{color:var(--muted);display:flex;align-items:center;gap:6px;font-size:12.5px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}.dot.on{background:var(--ok)}
+.msgs{flex:1;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:8px}
+.day{align-self:center;color:var(--muted);font-size:12px;margin:6px 0}
+.row{display:flex;flex-direction:column;max-width:84%}
+.row.mine{align-self:flex-end;align-items:flex-end}.row.theirs{align-self:flex-start;align-items:flex-start}
+.bubble{padding:9px 12px;border-radius:16px;background:var(--panel);border:1px solid var(--line);white-space:pre-wrap;word-break:break-word;line-height:1.4}
+.mine .bubble{background:var(--mine);border-color:var(--mine);color:#fff}
+.bubble.img{padding:3px;overflow:hidden}.bubble.img img{display:block;max-width:100%;max-height:340px;border-radius:13px}
+.file{display:flex;align-items:center;gap:10px;min-width:200px}
+.ext{width:40px;height:40px;border-radius:9px;background:rgba(255,255,255,.12);display:grid;place-items:center;font-size:11px;font-weight:700;flex:none}
+.file .fn{font-weight:600;word-break:break-all}.file small{opacity:.8;font-size:12.5px}
+.bar{height:4px;border-radius:2px;background:rgba(255,255,255,.2);margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:#fff;width:0;transition:width .2s}
+.meta{font-size:11.5px;color:var(--muted);margin-top:3px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.meta a,.meta button{color:var(--accent);background:none;border:0;padding:0;font:inherit;text-decoration:none;cursor:pointer}
+.meta .bad{color:var(--bad)}
+.dl{display:inline-flex;align-items:center;gap:6px;margin-top:8px;background:var(--accent);color:#fff!important;border-radius:9px;padding:7px 12px;font-weight:600;font-size:13.5px;text-decoration:none}
+.empty{margin:auto;text-align:center;color:var(--muted);padding:30px;line-height:1.5}
+.empty .big{font-size:44px;color:var(--text)}
+.composer{display:flex;align-items:flex-end;gap:8px;padding:10px 10px;padding-bottom:calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+.iconbtn{width:42px;height:42px;border-radius:50%;border:0;background:var(--line);color:var(--text);display:grid;place-items:center;flex:none}
+textarea{flex:1;resize:none;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:21px;padding:10px 14px;font:inherit;max-height:120px;outline:none}
+textarea:focus{border-color:var(--accent)}
+.send{background:var(--accent);color:#fff}
+.send:disabled{opacity:.4}
+.banner{background:#3a2a12;color:#fcd34d;font-size:13px;padding:8px 14px;text-align:center}
+.banner[hidden]{display:none}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#000c;color:#fff;padding:8px 14px;border-radius:9px;font-size:13.5px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw;text-align:center}
+.toast.show{opacity:1}
+.lightbox{position:fixed;inset:0;background:#000e;display:none;place-items:center;z-index:5}.lightbox.show{display:grid}
+.lightbox img{max-width:100vw;max-height:100vh}
+.relink{position:fixed;inset:0;background:var(--bg);display:none;place-items:center;text-align:center;padding:24px;z-index:9}
+.relink.show{display:grid}.relink p{color:var(--muted);max-width:320px;line-height:1.5}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">⇄</div>
+  <div class="who"><b id="lapName">LanDrop</b><small><span class="dot" id="dot"></span><span id="conn"></span></small></div>
+</header>
+<div class="banner" id="keepOn" hidden></div>
+<div class="msgs" id="msgs"></div>
+<div class="composer">
+  <button class="iconbtn" id="attach" aria-label="file">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <textarea id="input" rows="1"></textarea>
+  <button class="iconbtn send" id="sendBtn" aria-label="send">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+  </button>
+</div>
+<input type="file" id="file" multiple hidden>
+<div class="toast" id="toast"></div>
+<div class="lightbox" id="lightbox"><img id="lightImg" alt=""></div>
+<div class="relink" id="relink"><div><div style="font-size:44px">⇄</div><h2 id="relinkT"></h2><p id="relinkP"></p></div></div>
+<script>
+const L = {
+  en:{connected:'Connected to laptop', offline:'Reconnecting…', ph:'Message', empty:'Send text, photos and files to this laptop.<br>Files from the laptop appear here.',
+      download:'Download', save:'Save', copy:'Copy', copied:'Copied', sending:'Sending…', sent:'Sent', failed:'Failed', fromLaptop:'From laptop',
+      keepOn:'Keep this screen on until sending is finished', relinkT:'Link expired', relinkP:'Open LanDrop on the laptop, click the phone button, then scan the QR code again.',
+      queued:'Waiting…', today:'Today', yesterday:'Yesterday'},
+  id:{connected:'Terhubung ke laptop', offline:'Menyambung ulang…', ph:'Pesan', empty:'Kirim teks, foto dan file ke laptop ini.<br>File dari laptop muncul di sini.',
+      download:'Unduh', save:'Simpan', copy:'Salin', copied:'Disalin', sending:'Mengirim…', sent:'Terkirim', failed:'Gagal', fromLaptop:'Dari laptop',
+      keepOn:'Biarkan layar tetap menyala sampai pengiriman selesai', relinkT:'Link tidak berlaku', relinkP:'Buka LanDrop di laptop, klik tombol HP, lalu pindai QR code-nya lagi.',
+      queued:'Menunggu…', today:'Hari ini', yesterday:'Kemarin'},
+};
+let T = L.en;
+const $ = id => document.getElementById(id);
+const st = { history:[], uploads:[], online:false, progress:{} };
+const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtSize = b => b<1024? b+' B' : b<1048576? (b/1024).toFixed(0)+' KB' : b<1073741824? (b/1048576).toFixed(1)+' MB' : (b/1073741824).toFixed(2)+' GB';
+const fmtTime = ts => new Date(ts).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+function fmtDay(ts){
+  const d = new Date(ts), n = new Date(), y = new Date(Date.now()-864e5);
+  if(d.toDateString()===n.toDateString()) return T.today;
+  if(d.toDateString()===y.toDateString()) return T.yesterday;
+  return d.toLocaleDateString([], {weekday:'long', day:'numeric', month:'long'});
+}
+function toast(s){ const t=$('toast'); t.textContent=s; t.classList.add('show'); clearTimeout(toast.h); toast.h=setTimeout(()=>t.classList.remove('show'),1800); }
+function setLang(l){
+  T = L[l] || L.en; document.documentElement.lang = l==='id'?'id':'en';
+  $('input').placeholder = T.ph; $('keepOn').textContent = T.keepOn; $('relinkT').textContent = T.relinkT; $('relinkP').textContent = T.relinkP;
+}
+function relink(){ $('relink').classList.add('show'); es && es.close(); }
+
+async function api(path, body){
+  const r = await fetch(path, body===undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if(r.status===401){ relink(); throw new Error('relink'); }
+  const j = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// Nama HP ini (tanpa HTTPS, browser hanya memberi sedikit info).
+function phoneName(){
+  const ua = navigator.userAgent;
+  if(/iPhone/.test(ua)) return 'iPhone';
+  if(/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+  const m = ua.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?[;)]/);
+  const model = m && m[1].trim();
+  if(model && model!=='K' && !/^wv$/i.test(model)) return model;
+  return /Android/.test(ua) ? 'Android' : 'HP';
+}
+
+// ---------- pesan
+function msgHtml(m){
+  const mine = m.dir==='in';  // di laptop "in" = dari HP ini
+  let body;
+  const p = st.progress[m.id];
+  if(m.type==='text'){
+    body = `<div class="bubble">${esc(m.text)}</div>`;
+  } else if(!mine && (m.mime||'').startsWith('image/')){
+    body = `<div class="bubble img"><img src="/m/api/file/${m.id}" data-id="${m.id}" alt="${esc(m.name)}" loading="lazy"></div>`;
+  } else {
+    const ext = (m.name.split('.').pop()||'').slice(0,4).toUpperCase();
+    const bar = m.status==='receiving' && p ? `<div class="bar"><i style="width:${(p.done/p.total*100).toFixed(1)}%"></i></div>` : '';
+    const dl = !mine ? `<a class="dl" href="/m/api/file/${m.id}?dl=1" download="${esc(m.name)}">⬇ ${T.download}</a>` : '';
+    body = `<div class="bubble"><div class="file"><div class="ext">${esc(ext)}</div><div><div class="fn">${esc(m.name)}</div><small>${fmtSize(m.size||0)}</small>${bar}</div></div>${dl}</div>`;
+  }
+  const acts = [];
+  if(m.type==='text' && !mine) acts.push(`<button data-copy="${m.id}">${T.copy}</button>`);
+  if(m.type==='file' && !mine && (m.mime||'').startsWith('image/')) acts.push(`<a href="/m/api/file/${m.id}?dl=1" download="${esc(m.name)}">${T.save}</a>`);
+  const status = mine ? (m.status==='failed' ? `<span class="bad">${T.failed}</span>` : m.status==='receiving' ? T.sending : T.sent) : '';
+  return `<div class="row ${mine?'mine':'theirs'}">${body}<div class="meta"><span>${fmtTime(m.ts)}</span>${status?`<span>${status}</span>`:''}${acts.join('')}</div></div>`;
+}
+function uploadHtml(u){
+  const ext = (u.file.name.split('.').pop()||'').slice(0,4).toUpperCase();
+  const pct = u.total ? u.done/u.total*100 : 0;
+  return `<div class="row mine"><div class="bubble"><div class="file"><div class="ext">${esc(ext)}</div><div><div class="fn">${esc(u.file.name)}</div>
+    <small>${fmtSize(u.file.size)}</small><div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div></div></div></div>
+    <div class="meta"><span>${u.started ? T.sending+' '+pct.toFixed(0)+'%' : T.queued}</span></div></div>`;
+}
+function render(stick){
+  const box = $('msgs'); const near = stick || box.scrollHeight - box.scrollTop - box.clientHeight < 150;
+  // file yang sedang diunggah ditampilkan dari antrean lokal, bukan dari laptop
+  const ms = st.history.filter(m => !(m.dir==='in' && m.type==='file' && m.status==='receiving'));
+  if(!ms.length && !st.uploads.length){ box.innerHTML = `<div class="empty"><div class="big">⇄</div>${T.empty}</div>`; return; }
+  let html = '', last = '';
+  for(const m of ms){ const d = fmtDay(m.ts); if(d!==last){ html += `<div class="day">${d}</div>`; last = d; } html += msgHtml(m); }
+  html += st.uploads.map(uploadHtml).join('');
+  box.innerHTML = html;
+  if(near) box.scrollTop = box.scrollHeight;
+}
+$('msgs').addEventListener('click', e=>{
+  const img = e.target.closest('img[data-id]');
+  if(img){ $('lightImg').src = img.src; $('lightbox').classList.add('show'); return; }
+  const c = e.target.closest('[data-copy]');
+  if(c){ const m = st.history.find(x=>x.id===c.dataset.copy); if(m) copyText(m.text); }
+});
+$('lightbox').onclick = ()=>$('lightbox').classList.remove('show');
+function copyText(s){
+  const done = ()=>toast(T.copied);
+  if(navigator.clipboard && window.isSecureContext){ navigator.clipboard.writeText(s).then(done); return; }
+  const ta = document.createElement('textarea'); ta.value = s; ta.style.position='fixed'; ta.style.opacity='0';
+  document.body.appendChild(ta); ta.focus(); ta.select(); try{ document.execCommand('copy'); done(); }catch(e){} ta.remove();
+}
+
+// ---------- kirim
+async function sendText(){
+  const v = $('input').value; if(!v.trim()) return;
+  $('input').value = ''; autoGrow();
+  try{ await api('/m/api/text', {text:v}); }catch(e){ if(e.message!=='relink'){ toast(T.failed+': '+e.message); $('input').value = v; } }
+}
+$('sendBtn').onclick = sendText;
+$('input').addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey && !('ontouchstart' in window)){ e.preventDefault(); sendText(); } });
+function autoGrow(){ const t=$('input'); t.style.height='auto'; t.style.height=Math.min(t.scrollHeight,120)+'px'; }
+$('input').addEventListener('input', autoGrow);
+$('attach').onclick = ()=>$('file').click();
+$('file').onchange = ()=>{ for(const f of $('file').files) st.uploads.push({file:f, done:0, total:f.size, started:false}); $('file').value=''; render(true); pump(); };
+
+let pumping = false;
+async function pump(){
+  if(pumping) return; pumping = true; $('keepOn').hidden = false;
+  while(st.uploads.length){
+    const u = st.uploads[0]; u.started = true; render();
+    const ok = await upload(u);
+    st.uploads.shift();
+    if(!ok) toast(T.failed+': '+u.file.name);
+    render();
+  }
+  pumping = false; $('keepOn').hidden = true;
+}
+// XHR: browser mengirim file langsung dari penyimpanan HP (tidak dimuat ke memori) dan memberi progres.
+function upload(u){
+  return new Promise(res=>{
+    const x = new XMLHttpRequest();
+    x.open('POST', '/m/api/upload?name='+encodeURIComponent(u.file.name));
+    x.upload.onprogress = e=>{ u.done = e.loaded; u.total = e.total||u.file.size; render(); };
+    x.onload = ()=>{ if(x.status===401) relink(); res(x.status===200); };
+    x.onerror = x.onabort = ()=>res(false);
+    x.send(u.file);
+  });
+}
+
+// ---------- realtime
+let es = null;
+async function load(){
+  const s = await api('/m/api/state');
+  setLang(s.lang); $('lapName').textContent = s.me.name;
+  st.history = s.history; render(true);
+}
+function setOnline(on){ st.online = on; $('dot').classList.toggle('on', on); $('conn').textContent = on ? T.connected : T.offline; }
+function connect(){
+  es = new EventSource('/m/api/events');
+  es.onopen = ()=>{ setOnline(true); load().catch(()=>{}); };
+  es.onerror = ()=>{ setOnline(false); fetch('/m/api/state').then(r=>{ if(r.status===401) relink(); }).catch(()=>{}); };
+  es.addEventListener('msg', e=>{
+    const m = JSON.parse(e.data); const i = st.history.findIndex(x=>x.id===m.id);
+    if(i>=0) st.history[i] = m; else st.history.push(m);
+    if(m.status!=='receiving') delete st.progress[m.id];
+    render(i<0);
+  });
+  es.addEventListener('progress', e=>{ const p = JSON.parse(e.data); st.progress[p.id] = p; render(); });
+  es.addEventListener('cleared', ()=>{ st.history = []; render(true); });
+  es.addEventListener('relink', relink);
+}
+setLang((navigator.language||'').startsWith('id') ? 'id' : 'en'); setOnline(false);
+api('/m/api/hello', {name: phoneName()}).catch(()=>{});
+connect();
+</script>
+</body>
+</html>
