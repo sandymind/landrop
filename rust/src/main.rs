@@ -9,6 +9,7 @@ mod i18n;
 mod install;
 mod net;
 mod phone;
+mod secure;
 mod state;
 mod transfer;
 mod tray;

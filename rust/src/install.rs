@@ -41,12 +41,12 @@ pub fn set_autostart(on: bool) {
 
 fn local(method: &str, path: &str, timeout: u64) -> Option<net::Resp> {
     use std::io::Write;
-    let mut s = net::connect("127.0.0.1", env().http_port, Duration::from_millis(timeout)).ok()?;
+    let mut s = net::connect("127.0.0.1", env().http_port, Duration::from_millis(timeout), false).ok()?;
     let body = if method == "POST" { "{}" } else { "" };
     let mut head = net::request_head(method, "localhost", path, &[("Content-Type".into(), "application/json".into())], body.len() as u64);
     head.push_str(body);
     s.write_all(head.as_bytes()).ok()?;
-    net::read_response(&s).ok()
+    net::read_response(&mut s).ok()
 }
 
 pub fn instance_running() -> bool {

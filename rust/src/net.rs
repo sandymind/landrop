@@ -15,8 +15,10 @@ pub struct Request {
     pub query: HashMap<String, String>,
     pub headers: HashMap<String, String>,
     pub client: IpAddr,
-    pub reader: BufReader<TcpStream>,
-    pub writer: TcpStream,
+    pub reader: BufReader<Box<dyn Read + Send>>,
+    pub writer: Box<dyn Write + Send>,
+    /// true jika koneksi dari laptop lain memakai kanal terenkripsi (secure.rs)
+    pub secure: bool,
     pub body_left: u64,
     /// koneksi tidak boleh dipakai lagi setelah respons (body tidak terbaca habis, SSE, dll)
     pub close: bool,
@@ -113,7 +115,7 @@ fn reason(code: u16) -> &'static str {
 }
 
 /// Baca baris-baris header sampai baris kosong.
-fn read_head(r: &mut BufReader<TcpStream>) -> io::Result<Option<(String, HashMap<String, String>)>> {
+fn read_head<R: BufRead>(r: &mut R) -> io::Result<Option<(String, HashMap<String, String>)>> {
     let mut first = String::new();
     if r.read_line(&mut first)? == 0 {
         return Ok(None);
@@ -139,16 +141,25 @@ fn read_head(r: &mut BufReader<TcpStream>) -> io::Result<Option<(String, HashMap
 }
 
 /// Layani satu koneksi (keep-alive) dan panggil `handle` untuk tiap request.
-pub fn serve_conn(stream: TcpStream, handle: fn(&mut Request)) {
+pub fn serve_conn(mut stream: TcpStream, handle: fn(&mut Request)) {
     let client = stream.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let _ = stream.set_nodelay(true);
-    let writer = match stream.try_clone() {
-        Ok(w) => w,
-        Err(_) => return,
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let secure = crate::secure::is_secure(&stream);
+    let (r, mut writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) = if secure {
+        match crate::secure::server(&mut stream) {
+            Ok((r, w)) => (Box::new(r), Box::new(w)),
+            Err(_) => return,
+        }
+    } else {
+        match (stream.try_clone(), stream.try_clone()) {
+            (Ok(r), Ok(w)) => (Box::new(r), Box::new(w)),
+            _ => return,
+        }
     };
-    let mut reader = BufReader::with_capacity(256 * 1024, stream);
+    let mut reader = BufReader::with_capacity(256 * 1024, r);
     loop {
-        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(120)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
         let (first, headers) = match read_head(&mut reader) {
             Ok(Some(x)) => x,
             _ => return,
@@ -158,7 +169,7 @@ pub fn serve_conn(stream: TcpStream, handle: fn(&mut Request)) {
         let target = parts.next().unwrap_or("/").to_string();
         let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
         let query = form_urlencoded::parse(qs.as_bytes()).into_owned().collect();
-        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(60)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
         let mut req = Request {
             method,
             path: path.to_string(),
@@ -168,10 +179,8 @@ pub fn serve_conn(stream: TcpStream, handle: fn(&mut Request)) {
             headers,
             client,
             reader,
-            writer: match writer.try_clone() {
-                Ok(w) => w,
-                Err(_) => return,
-            },
+            writer,
+            secure,
             responded: false,
         };
         handle(&mut req);
@@ -180,10 +189,11 @@ pub fn serve_conn(stream: TcpStream, handle: fn(&mut Request)) {
         }
         let _ = req.writer.flush();
         if req.close || req.body_left > 0 {
-            let _ = req.writer.shutdown(std::net::Shutdown::Both);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
             return;
         }
         reader = req.reader;
+        writer = req.writer;
     }
 }
 
@@ -202,19 +212,53 @@ impl Resp {
     }
 }
 
-pub fn connect(ip: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+/// Koneksi klien: polos atau terenkripsi (laptop lain yang mendukung enkripsi).
+pub struct Conn {
+    sock: TcpStream,
+    r: Box<dyn Read + Send>,
+    w: Box<dyn Write + Send>,
+}
+
+impl Conn {
+    pub fn set_read_timeout(&self, t: Duration) -> io::Result<()> {
+        self.sock.set_read_timeout(Some(t))
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.r.read(b)
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.w.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.w.flush()
+    }
+}
+
+pub fn connect(ip: &str, port: u16, timeout: Duration, secure: bool) -> io::Result<Conn> {
     let addr: SocketAddr = (ip, port).to_socket_addrs()?.next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "address"))?;
-    let s = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(10)))?;
+    let mut s = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_secs(10)))?;
     s.set_read_timeout(Some(timeout))?;
     s.set_write_timeout(Some(timeout))?;
     let _ = s.set_nodelay(true);
-    Ok(s)
+    let (r, w): (Box<dyn Read + Send>, Box<dyn Write + Send>) = if secure {
+        let (r, w) = crate::secure::client(&mut s)?;
+        (Box::new(r), Box::new(w))
+    } else {
+        (Box::new(s.try_clone()?), Box::new(s.try_clone()?))
+    };
+    Ok(Conn { sock: s, r, w })
 }
 
 /// Baca respons HTTP (status + body sesuai Content-Length, atau sampai koneksi ditutup).
-pub fn read_response(s: &TcpStream) -> io::Result<Resp> {
-    let mut r = BufReader::new(s.try_clone()?);
+pub fn read_response(s: &mut Conn) -> io::Result<Resp> {
+    let mut r = BufReader::new(s);
     let (first, headers) = read_head(&mut r)?.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "no response"))?;
     let status = first.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     let mut body = vec![];
@@ -238,17 +282,17 @@ pub fn request_head(method: &str, host: &str, path: &str, headers: &[(String, St
 }
 
 /// Request JSON sederhana; error jika status bukan 200.
-pub fn http_json(ip: &str, port: u16, method: &str, path: &str, headers: &[(String, String)],
+pub fn http_json(ip: &str, port: u16, secure: bool, method: &str, path: &str, headers: &[(String, String)],
                  body: Option<&Value>, timeout: Duration) -> Result<Value, String> {
     let data = body.map(|b| b.to_string()).unwrap_or_default();
     let mut hs = headers.to_vec();
     if body.is_some() {
         hs.push(("Content-Type".into(), "application/json".into()));
     }
-    let mut s = connect(ip, port, timeout).map_err(|e| e.to_string())?;
+    let mut s = connect(ip, port, timeout, secure).map_err(|e| e.to_string())?;
     let head = request_head(method, &host_header(ip, port), path, &hs, data.len() as u64);
     s.write_all(head.as_bytes()).and_then(|_| s.write_all(data.as_bytes())).map_err(|e| e.to_string())?;
-    let r = read_response(&s).map_err(|e| e.to_string())?;
+    let r = read_response(&mut s).map_err(|e| e.to_string())?;
     if r.status != 200 {
         return Err(format!("HTTP {}: {}", r.status, r.text()));
     }

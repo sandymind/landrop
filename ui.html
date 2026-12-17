@@ -260,6 +260,8 @@ const STR = {
     pickDevice:'Pick a device on the left',
     pickDeviceHint:'Open LanDrop on another laptop connected to the same Wi-Fi/LAN.<br>Devices show up automatically within a few seconds.',
     searching:'Looking for devices on the network…<br><br>Make sure LanDrop is open on the other laptop, on the same network, and using the same pairing key.',
+    encOn:'🔒 Encrypted', encOff:'⚠ Not encrypted', encOnTip:'Messages and files to this device are encrypted (AES-256). Set the same pairing key on your laptops so nobody else can pose as them.',
+    encOffTip:'This device runs an older LanDrop (before 2.3), so transfers with it are not encrypted. Update it to encrypt.',
     phoneBtn:'Connect a phone', phoneTitle:'Connect a phone',
     phoneSteps:'<li>Connect the phone to the <b>same Wi-Fi</b> as this laptop.</li><li>Scan this QR code with the phone camera.</li><li>Open the link — chat and send files from the phone browser, no app needed.</li>',
     phoneNet:'Network', phoneNote:'The phone stays connected while LanDrop is open in its browser. Anyone with this QR code can send to this laptop.',
@@ -306,6 +308,8 @@ const STR = {
     pickDevice:'Pilih perangkat di kiri',
     pickDeviceHint:'Buka LanDrop di laptop lain yang terhubung ke Wi-Fi/LAN yang sama.<br>Perangkat akan muncul otomatis dalam beberapa detik.',
     searching:'Mencari perangkat di jaringan…<br><br>Pastikan LanDrop terbuka di laptop lain, terhubung ke jaringan yang sama, dan memakai kunci pasangan yang sama.',
+    encOn:'🔒 Terenkripsi', encOff:'⚠ Tidak terenkripsi', encOnTip:'Pesan dan file ke perangkat ini dienkripsi (AES-256). Isi pairing key yang sama di laptop-laptopmu agar orang lain tidak bisa menyamar.',
+    encOffTip:'Perangkat ini memakai LanDrop lama (sebelum 2.3), jadi transfer dengannya tidak dienkripsi. Update agar terenkripsi.',
     phoneBtn:'Hubungkan HP', phoneTitle:'Hubungkan HP',
     phoneSteps:'<li>Sambungkan HP ke <b>Wi-Fi yang sama</b> dengan laptop ini.</li><li>Pindai QR code ini dengan kamera HP.</li><li>Buka link-nya — chat dan kirim file dari browser HP, tanpa install aplikasi.</li>',
     phoneNet:'Jaringan', phoneNote:'HP tetap terhubung selama LanDrop terbuka di browser-nya. Siapa pun yang punya QR code ini bisa mengirim ke laptop ini.',
@@ -440,7 +444,8 @@ function renderHead(){
       $('renameBtn').hidden = false; $('sendBtn').disabled = false; return;
     }
     const extra = [st.aliases[id] ? t('aliasOf', realName(id)) : '', p?.host && p.host!==peerName(id) ? p.host : ''].filter(Boolean);
-    $('headSub').textContent = p ? ['Online', ...extra, p.ip].join(' · ') : [t('offlineHint'), ...extra].join(' · ');
+    $('headSub').textContent = p ? ['Online', ...extra, p.ip, p.enc ? t('encOn') : t('encOff')].join(' · ') : [t('offlineHint'), ...extra].join(' · ');
+    $('headSub').title = p ? (p.enc ? t('encOnTip') : t('encOffTip')) : '';
   }
   $('renameBtn').hidden = id===ALL;
   $('sendBtn').disabled = !isOnline(id);

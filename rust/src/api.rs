@@ -24,7 +24,7 @@ pub fn handle(req: &mut Request) {
         return match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/peer/hello") => {
                 let c = st().cfg();
-                req.send_json(json!({"id": c.id, "name": c.name, "host": crate::state::hostname(), "version": crate::VERSION}))
+                req.send_json(json!({"id": c.id, "name": c.name, "host": crate::state::hostname(), "version": crate::VERSION, "enc": 1}))
             }
             ("GET", "/peer/file-offset") => transfer::peer_file_offset(req),
             ("POST", "/peer/text") => transfer::peer_text(req),

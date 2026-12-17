@@ -63,6 +63,8 @@ pub struct Peer {
     pub port: u16,
     pub seen: f64,
     pub manual: bool,
+    /// Mendukung kanal terenkripsi (2.3+). Versi lama dilayani tanpa enkripsi.
+    pub enc: bool,
 }
 
 pub struct Inner {
@@ -361,17 +363,20 @@ impl State {
         json!({"settings": self.settings(), "me": self.me()})
     }
 
-    pub fn touch_peer(&self, id: &str, name: &str, host: &str, ip: &str, port: u16, manual: bool) -> bool {
+    pub fn touch_peer(&self, id: &str, name: &str, host: &str, ip: &str, port: u16, manual: bool, enc: Option<bool>) -> bool {
         let (changed, save) = {
             let mut g = self.lock();
             let old = g.peers.get(id).cloned();
             let changed = match &old {
                 None => true,
-                Some(p) => p.name != name || p.host != host || p.ip != ip || p.port != port,
+                Some(p) => p.name != name || p.host != host || p.ip != ip || p.port != port
+                    || enc.is_some_and(|e| e && !p.enc),
             };
+            // sekali terlihat mendukung enkripsi, tetap dipakai (tidak bisa diturunkan paket palsu)
+            let enc = enc.unwrap_or(false) || old.as_ref().is_some_and(|p| p.enc);
             let manual = manual || old.map(|p| p.manual).unwrap_or(false);
             g.peers.insert(id.into(), Peer { id: id.into(), name: name.into(), host: host.into(), ip: ip.into(), port,
-                                             seen: now_s(), manual });
+                                             seen: now_s(), manual, enc });
             let save = g.cfg.known.get(id).map(|n| n != name).unwrap_or(true);
             if save {
                 g.cfg.known.insert(id.into(), name.into());

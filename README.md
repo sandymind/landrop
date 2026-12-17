@@ -94,8 +94,11 @@ English by default. Switch to **Bahasa Indonesia** in ⚙ Settings → Language;
 ## Uninstall
 Settings → Apps → **LanDrop** → Uninstall. Received files are not deleted.
 
-## Security note
-Transfers are not encrypted. Use LanDrop on networks you trust (home, your own hotspot). The pairing key stops others from sending to you, but does not hide transfer contents from someone sniffing the network.
+## Security
+- **Laptop ↔ laptop is encrypted** (LanDrop 2.3+): every connection uses a fresh X25519 key exchange and AES-256-GCM. The chat header shows 🔒 *Encrypted*, or ⚠ *Not encrypted* for laptops still on an older version (update them).
+- **Set a pairing key.** The key is mixed into the encryption keys, so someone on the same network who doesn't know it can neither read your transfers nor pose as one of your laptops. Without a key, transfers are still hidden from eavesdroppers, but anyone on the network running LanDrop can send to you.
+- **Phones via browser are not encrypted yet** (plain HTTP on the local network). Use the phone feature on networks you trust, and don't share the QR code.
+- Laptops on LanDrop 1.x / 2.0–2.2 can still send to and receive from 2.3, without encryption.
 
 ## Build from source
 Requires the [Rust toolchain](https://rustup.rs/) with the MSVC target (Visual Studio Build Tools, "Desktop development with C++").
@@ -121,10 +124,11 @@ Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to shar
 | `rust/src/tray.rs` | Tray icon, menu, notifications |
 | `rust/src/install.rs` | Installer, uninstaller, autostart |
 | `rust/src/update.rs` | GitHub release check |
+| `rust/src/secure.rs` | Encrypted channel between laptops (X25519 + AES-256-GCM) |
 | `rust/src/phone.rs`, `m.html` | Phones via browser: QR link, phone page, upload/download |
 | `landrop.py`, `tray.py`, `build.bat` | The original Python version (1.x), kept for reference |
 
 ### Protocol
-Laptops find each other with a UDP broadcast on port 47800 and talk HTTP on TCP 47801. Requests between laptops carry a hash of the pairing key. The Python (1.5/1.6) and Rust (2.x) versions use the same protocol.
+Laptops find each other with a UDP broadcast on port 47800 and talk HTTP on TCP 47801. Connections between 2.3+ laptops start with an `LDS1` handshake and are encrypted underneath HTTP; requests carry a hash of the pairing key. The Python (1.5/1.6) and Rust (2.x) versions use the same protocol.
 
 For testing several instances on one PC, set `LANDROP_PORT`, `LANDROP_UDP` and `LANDROP_DATA` to different values and run with `--portable`.

@@ -24,8 +24,8 @@ pub fn auth_headers() -> Vec<(String, String)> {
          ("X-From-Host".into(), net::quote(&crate::state::hostname()))]
 }
 
-pub fn peer_json(ip: &str, port: u16, method: &str, path: &str, body: Option<&Value>, timeout_s: u64) -> Result<Value, String> {
-    net::http_json(ip, port, method, path, &auth_headers(), body, Duration::from_secs(timeout_s))
+pub fn peer_json(ip: &str, port: u16, secure: bool, method: &str, path: &str, body: Option<&Value>, timeout_s: u64) -> Result<Value, String> {
+    net::http_json(ip, port, secure, method, path, &auth_headers(), body, Duration::from_secs(timeout_s))
 }
 
 pub fn safe_name(name: &str) -> String {
@@ -81,7 +81,7 @@ fn hash_prefix(path: &Path, mut n: u64, h: &mut Sha256) -> std::io::Result<()> {
 }
 
 fn query_offset(p: &Peer, mid: &str) -> Option<u64> {
-    peer_json(&p.ip, p.port, "GET", &format!("/peer/file-offset?id={mid}"), None, 10)
+    peer_json(&p.ip, p.port, p.enc, "GET", &format!("/peer/file-offset?id={mid}"), None, 10)
         .ok()
         .and_then(|v| v["offset"].as_u64())
 }
@@ -98,7 +98,7 @@ struct FileInfo<'a> {
 fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
                   on_progress: &dyn Fn(u64)) -> Result<Value, SendErr> {
     let retry = |e: std::io::Error| SendErr::Retry(e.to_string());
-    let mut s = net::connect(&p.ip, p.port, Duration::from_secs(60)).map_err(retry)?;
+    let mut s = net::connect(&p.ip, p.port, Duration::from_secs(60), p.enc).map_err(retry)?;
     let mut hs = auth_headers();
     hs.extend([
         ("Content-Type".into(), "application/octet-stream".into()),
@@ -134,15 +134,15 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
             return Err(SendErr::Rejected(t0("file_changed")));
         }
         // penerima mungkin menolak lalu menutup koneksi: coba baca alasannya
-        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-        if let Ok(r) = net::read_response(&s) {
+        let _ = s.set_read_timeout(Duration::from_secs(2));
+        if let Ok(r) = net::read_response(&mut s) {
             if r.status >= 400 && r.status != 409 {
                 return Err(SendErr::Rejected(t("rejected", &[("msg", &r.text())])));
             }
         }
         return Err(SendErr::Retry(e.to_string()));
     }
-    let r = net::read_response(&s).map_err(retry)?;
+    let r = net::read_response(&mut s).map_err(retry)?;
     match r.status {
         200 => Ok(r.json()),
         409 => Err(SendErr::Retry(r.text())),
@@ -186,7 +186,7 @@ fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -
     if let Some(sha) = res["sha256"].as_str() {
         // penerima versi baru: cocokkan checksum sebelum file disimpan
         let ok = sha == hasher.hex();
-        peer_json(&p.ip, p.port, "POST", "/peer/file-done", Some(&json!({"id": f.mid, "ok": ok})), 30)?;
+        peer_json(&p.ip, p.port, p.enc, "POST", "/peer/file-done", Some(&json!({"id": f.mid, "ok": ok})), 30)?;
         if !ok {
             return Err(t0("checksum_bad"));
         }
@@ -369,7 +369,7 @@ pub fn send_text(target: String, text: String) -> Result<String, String> {
         let results: Vec<(String, Option<String>)> = thread::scope(|sc| {
             let hs: Vec<_> = targets.iter().map(|p| {
                 let body = &body;
-                sc.spawn(move || (st().label(&p.id), peer_json(&p.ip, p.port, "POST", "/peer/text", Some(body), 15).err()))
+                sc.spawn(move || (st().label(&p.id), peer_json(&p.ip, p.port, p.enc, "POST", "/peer/text", Some(body), 15).err()))
             }).collect();
             hs.into_iter().map(|h| h.join().unwrap_or(("?".into(), Some("panic".into())))).collect()
         });
@@ -390,13 +390,15 @@ fn sender(req: &Request) -> String {
     let name = if name.is_empty() { "?".to_string() } else { name };
     let ip = req.client.to_string();
     let host = net::unquote(req.header("X-From-Host"));
+    // datang lewat kanal terenkripsi = pengirim mendukung enkripsi
+    let enc = req.secure.then_some(true);
     let known = st().peer(&pid).map(|p| (p.port, p.manual, p.host));
     match known {
         Some((port, manual, old_host)) => {
             let host = if host.is_empty() { old_host } else { host };
-            st().touch_peer(&pid, &name, &host, &ip, port, manual)
+            st().touch_peer(&pid, &name, &host, &ip, port, manual, enc)
         }
-        None => st().touch_peer(&pid, &name, &host, &ip, crate::env().http_port, false),
+        None => st().touch_peer(&pid, &name, &host, &ip, crate::env().http_port, false, enc),
     };
     pid
 }

@@ -10,7 +10,7 @@ use crate::{env, net, transfer};
 
 fn packet(reply: bool) -> Vec<u8> {
     let c = st().cfg();
-    json!({"app": "landrop", "v": 1, "id": c.id, "name": c.name, "host": crate::state::hostname(), "port": env().http_port,
+    json!({"app": "landrop", "v": 1, "id": c.id, "name": c.name, "host": crate::state::hostname(), "port": env().http_port, "enc": 1,
            "kt": st().key_tag(), "reply": reply}).to_string().into_bytes()
 }
 
@@ -57,11 +57,34 @@ pub fn discovery_loop() {
         let name: String = d["name"].as_str().unwrap_or("?").chars().take(60).collect();
         let host: String = d["host"].as_str().unwrap_or("").chars().take(60).collect();
         let port = d["port"].as_u64().unwrap_or(env().http_port as u64) as u16;
-        let is_new = st().touch_peer(id, &name, &host, &addr.ip().to_string(), port, false);
+        let enc = d["enc"].as_u64() == Some(1);
+        let is_new = st().touch_peer(id, &name, &host, &addr.ip().to_string(), port, false, Some(enc));
         if is_new && !d["reply"].as_bool().unwrap_or(false) {
             let _ = sock.send_to(&packet(true), addr);
         }
     }
+}
+
+/// Alamat manual yang ternyata LanDrop lama (tanpa enkripsi).
+static PLAIN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// /peer/hello ke perangkat manual. Dicoba lewat kanal terenkripsi dulu supaya header auth
+/// tidak terlihat di jaringan; jalur polos hanya untuk alamat yang terbukti versi lama.
+fn hello(addr: &str, host: &str, port: u16) -> Option<serde_json::Value> {
+    let plain_known = PLAIN.lock().unwrap().iter().any(|x| x == addr);
+    if !plain_known {
+        if let Ok(info) = transfer::peer_json(host, port, true, "GET", "/peer/hello", None, 3) {
+            return Some(info);
+        }
+    }
+    let info = transfer::peer_json(host, port, false, "GET", "/peer/hello", None, 3).ok()?;
+    let mut plain = PLAIN.lock().unwrap();
+    if info["enc"].as_u64() == Some(1) {
+        plain.retain(|x| x != addr); // sudah diperbarui
+    } else if !plain_known {
+        plain.push(addr.to_string());
+    }
+    Some(info)
 }
 
 pub fn manual_loop() {
@@ -71,10 +94,11 @@ pub fn manual_loop() {
                 Some((h, p)) => (h.to_string(), p.parse().unwrap_or(env().http_port)),
                 None => (a.clone(), env().http_port),
             };
-            if let Ok(info) = transfer::peer_json(&host, port, "GET", "/peer/hello", None, 3) {
+            if let Some(info) = hello(&a, &host, port) {
                 let id = info["id"].as_str().unwrap_or("");
                 if !id.is_empty() && id != st().cfg().id {
-                    st().touch_peer(id, info["name"].as_str().unwrap_or(&host), info["host"].as_str().unwrap_or(""), &host, port, true);
+                    st().touch_peer(id, info["name"].as_str().unwrap_or(&host), info["host"].as_str().unwrap_or(""), &host, port, true,
+                                   Some(info["enc"].as_u64() == Some(1)));
                 }
             }
         }
