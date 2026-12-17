@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "landrop"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "form_urlencoded",
  "if-addrs",
