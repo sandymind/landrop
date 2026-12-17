@@ -7,6 +7,7 @@ mod discovery;
 mod hash;
 mod i18n;
 mod install;
+mod log;
 mod net;
 mod phone;
 mod secure;
@@ -53,6 +54,7 @@ pub fn env() -> &'static Env {
 }
 
 pub fn quit_app() -> ! {
+    crate::log!("quit");
     tray::remove();
     std::process::exit(0);
 }
@@ -86,9 +88,12 @@ fn main() {
         return;
     }
     state::State::init();
+    log::install_panic_hook();
+    crate::log!("start v{} port {} udp {} background={}", VERSION, env().http_port, env().udp_port, background);
     let listener = match TcpListener::bind(("0.0.0.0", env().http_port)) {
         Ok(l) => l,
         Err(e) => {
+            crate::log!("cannot listen on port {}: {e}", env().http_port);
             let port = env().http_port.to_string();
             winutil::msgbox(&i18n::t("port_busy", &[("port", &port), ("err", &e.to_string())]), winutil::MB_ERROR);
             return;

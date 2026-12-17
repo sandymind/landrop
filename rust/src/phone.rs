@@ -206,6 +206,7 @@ impl Drop for Conn {
             }
         };
         if gone {
+            crate::log!("phone disconnected: {}", st().label(&self.0));
             st().emit("peers", st().peers_event());
         }
     }
@@ -226,6 +227,7 @@ fn events(req: &mut Request, pid: String) {
     };
     let _conn = Conn(pid.clone());
     if first {
+        crate::log!("phone connected: {} ({})", st().label(&pid), req.client);
         st().emit("peers", st().peers_event());
     }
     let tok = token();
@@ -288,6 +290,7 @@ fn upload(req: &mut Request, pid: String) {
     match res.and_then(|_| transfer::finish_received(&m, &pid, &part, &path)) {
         Ok(()) => req.send_json(json!({"ok": true, "id": mid})),
         Err(e) => {
+            crate::log!("upload from phone {} stopped: {e}", st().label(&pid));
             let _ = fs::remove_file(&part);
             st().set_status(&mid, "failed", Some(e.to_string()));
             req.fail(500, &e.to_string());

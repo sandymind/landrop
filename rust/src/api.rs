@@ -223,6 +223,14 @@ fn post(req: &mut Request) {
                 winutil::open_save_dir();
                 return req.send_json(json!({"ok": true}));
             }
+            if b["what"] == "log" {
+                let p = crate::log::path();
+                if !p.exists() {
+                    crate::log!("log opened");
+                }
+                winutil::open_path(&p);
+                return req.send_json(json!({"ok": true}));
+            }
             let m = st().find_msg(b["id"].as_str().unwrap_or(""));
             match m.as_ref().and_then(|m| m["path"].as_str()).map(PathBuf::from).filter(|p| p.exists()) {
                 Some(p) => {

@@ -212,6 +212,7 @@ input,textarea{font:inherit;color:inherit}
     <div class="btns">
       <button class="btn primary" id="saveSettings" data-i18n="save"></button>
       <button class="btn" id="openSaveDir" data-i18n="openSaveDir"></button>
+      <button class="btn" id="openLog" data-i18n="openLog" data-i18n-title="openLogTip"></button>
       <button class="btn" id="closeSettings" data-i18n="close"></button>
       <span style="flex:1"></span>
       <button class="btn danger" id="quitBtn" data-i18n="quit"></button>
@@ -260,6 +261,7 @@ const STR = {
     pickDevice:'Pick a device on the left',
     pickDeviceHint:'Open LanDrop on another laptop connected to the same Wi-Fi/LAN.<br>Devices show up automatically within a few seconds.',
     searching:'Looking for devices on the network…<br><br>Make sure LanDrop is open on the other laptop, on the same network, and using the same pairing key.',
+    openLog:'Log', openLogTip:'Open the log file (connections, retries, errors) — useful when something goes wrong',
     encOn:'🔒 Encrypted', encOff:'⚠ Not encrypted', encOnTip:'Messages and files to this device are encrypted (AES-256). Set the same pairing key on your laptops so nobody else can pose as them.',
     encOffTip:'This device runs an older LanDrop (before 2.3), so transfers with it are not encrypted. Update it to encrypt.',
     phoneBtn:'Connect a phone', phoneTitle:'Connect a phone',
@@ -308,6 +310,7 @@ const STR = {
     pickDevice:'Pilih perangkat di kiri',
     pickDeviceHint:'Buka LanDrop di laptop lain yang terhubung ke Wi-Fi/LAN yang sama.<br>Perangkat akan muncul otomatis dalam beberapa detik.',
     searching:'Mencari perangkat di jaringan…<br><br>Pastikan LanDrop terbuka di laptop lain, terhubung ke jaringan yang sama, dan memakai kunci pasangan yang sama.',
+    openLog:'Log', openLogTip:'Buka file log (koneksi, percobaan ulang, error) — berguna saat ada masalah',
     encOn:'🔒 Terenkripsi', encOff:'⚠ Tidak terenkripsi', encOnTip:'Pesan dan file ke perangkat ini dienkripsi (AES-256). Isi pairing key yang sama di laptop-laptopmu agar orang lain tidak bisa menyamar.',
     encOffTip:'Perangkat ini memakai LanDrop lama (sebelum 2.3), jadi transfer dengannya tidak dienkripsi. Update agar terenkripsi.',
     phoneBtn:'Hubungkan HP', phoneTitle:'Hubungkan HP',
@@ -652,6 +655,7 @@ $('addManual').onclick = async ()=>{
   const r = await api('/api/settings',{add_manual:v}); st.settings=r.settings; $('sManual').value=''; fillSettings(); toast(t('added'));
 };
 $('openSaveDir').onclick = ()=>api('/api/open',{what:'savedir'});
+$('openLog').onclick = ()=>api('/api/open',{what:'log'}).catch(e=>toast(e.message));
 
 // ---------- about + cek update
 let upd = null, updBusy = false;

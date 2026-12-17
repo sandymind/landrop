@@ -374,6 +374,9 @@ impl State {
             };
             // sekali terlihat mendukung enkripsi, tetap dipakai (tidak bisa diturunkan paket palsu)
             let enc = enc.unwrap_or(false) || old.as_ref().is_some_and(|p| p.enc);
+            if old.is_none() {
+                crate::log!("peer online: {name} ({host}) {ip}:{port} enc={enc}");
+            }
             let manual = manual || old.map(|p| p.manual).unwrap_or(false);
             g.peers.insert(id.into(), Peer { id: id.into(), name: name.into(), host: host.into(), ip: ip.into(), port,
                                              seen: now_s(), manual, enc });
@@ -397,7 +400,13 @@ impl State {
         let gone = {
             let mut g = self.lock();
             let before = g.peers.len();
-            g.peers.retain(|_, p| p.seen >= cut);
+            g.peers.retain(|_, p| {
+                let keep = p.seen >= cut;
+                if !keep {
+                    crate::log!("peer offline (no signal for {PEER_TIMEOUT}s): {} {}:{}", p.name, p.ip, p.port);
+                }
+                keep
+            });
             before != g.peers.len()
         };
         if gone {

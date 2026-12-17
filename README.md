@@ -77,10 +77,11 @@ English by default. Switch to **Bahasa Indonesia** in ⚙ Settings → Language;
 - Make sure both are on the same network and the Windows network profile is **Private** (Settings → Network → Properties).
 - Make sure LanDrop is allowed through the firewall (Windows Security → Firewall → Allow an app). Ports used: TCP 47801 and UDP 47800.
 - Guest/public Wi-Fi often blocks device-to-device traffic ("client isolation"); use your phone's hotspot or another network.
+- Something went wrong (transfer interrupted, device disappeared)? ⚙ Settings → **Log** opens `%APPDATA%\LanDrop\landrop.log`, which records starts/quits, devices going online/offline, interrupted and resumed transfers, and errors — never message text or file contents.
 
 ## Where things are stored
 - Program: `%LOCALAPPDATA%\Programs\LanDrop\LanDrop.exe`
-- Settings, chat history, sent-file copies, WebView2 cache: `%APPDATA%\LanDrop`
+- Settings, chat history, sent-file copies, log, WebView2 cache: `%APPDATA%\LanDrop`
 - Received files: `Downloads\LanDrop` (changeable in ⚙ Settings). Unfinished transfers are kept as `.part` files so they can resume. A `.part` left by a failed transfer that isn't resumed is deleted automatically after 3 days.
 
 ## Command-line options
@@ -124,6 +125,7 @@ Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to shar
 | `rust/src/tray.rs` | Tray icon, menu, notifications |
 | `rust/src/install.rs` | Installer, uninstaller, autostart |
 | `rust/src/update.rs` | GitHub release check |
+| `rust/src/log.rs` | Log file (`landrop.log`, max ~1 MB) |
 | `rust/src/secure.rs` | Encrypted channel between laptops (X25519 + AES-256-GCM) |
 | `rust/src/phone.rs`, `m.html` | Phones via browser: QR link, phone page, upload/download |
 | `landrop.py`, `tray.py`, `build.bat` | The original Python version (1.x), kept for reference |

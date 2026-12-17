@@ -162,11 +162,17 @@ fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -
         }
         match post_file_once(&p, f, offset, &mut hasher, on_progress) {
             Ok(v) => break (v, hasher),
-            Err(SendErr::Rejected(e)) => return Err(e),
+            Err(SendErr::Rejected(e)) => {
+                crate::log!("send to {} ({}:{} enc={}) rejected: {e}", p.name, p.ip, p.port, p.enc);
+                return Err(e);
+            }
             Err(SendErr::Retry(e)) => {
                 attempts += 1;
+                crate::log!("send to {} ({}:{} enc={}) interrupted (attempt from byte {}/{}), retry #{attempts}: {e}",
+                            p.name, p.ip, p.port, p.enc, offset, f.size);
                 let dl = *deadline.get_or_insert_with(|| Instant::now() + RETRY_WINDOW);
                 if Instant::now() > dl {
+                    crate::log!("send to {} gave up after {}s", p.name, RETRY_WINDOW.as_secs());
                     return Err(e);
                 }
                 if out_msg {
@@ -180,12 +186,21 @@ fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -
                     Some(o) if o <= f.size => o,
                     _ => 0, // tidak terjangkau / versi lama: ulang dari awal
                 };
+                if offset > 0 {
+                    crate::log!("send to {}: receiver has {offset} bytes, resuming from there", p.name);
+                }
             }
         }
     };
+    if attempts > 0 {
+        crate::log!("send to {} finished after {attempts} retries", p.name);
+    }
     if let Some(sha) = res["sha256"].as_str() {
         // penerima versi baru: cocokkan checksum sebelum file disimpan
         let ok = sha == hasher.hex();
+        if !ok {
+            crate::log!("send to {}: checksum mismatch", p.name);
+        }
         peer_json(&p.ip, p.port, p.enc, "POST", "/peer/file-done", Some(&json!({"id": f.mid, "ok": ok})), 30)?;
         if !ok {
             return Err(t0("checksum_bad"));
@@ -197,6 +212,9 @@ fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -
 pub fn finish_broadcast(mid: &str, results: &[(String, Option<String>)]) {
     let ok = results.iter().filter(|r| r.1.is_none()).count();
     let bad: Vec<String> = results.iter().filter_map(|(n, e)| e.as_ref().map(|e| format!("{n}: {e}"))).collect();
+    for b in &bad {
+        crate::log!("send to all: failed for {b}");
+    }
     let status = if bad.is_empty() { "sent" } else if ok > 0 { "partial" } else { "failed" };
     let total = results.len();
     st().update_msg(mid, |m| {
@@ -377,6 +395,9 @@ pub fn send_text(target: String, text: String) -> Result<String, String> {
             finish_broadcast(&mid, &results);
         } else {
             let err = results.first().map(|r| r.1.clone()).unwrap_or(Some(t0("offline")));
+            if let Some(e) = &err {
+                crate::log!("text to {} failed: {e}", st().label(&target));
+            }
             st().set_status(&mid, if err.is_none() { "sent" } else { "failed" }, err);
         }
     });
@@ -443,7 +464,10 @@ pub fn peer_file(req: &mut Request) {
     });
     let path: PathBuf;
     if offset > 0 {
-        let Some(o) = &old else { return req.fail(409, &t0("resume_bad")) };
+        let Some(o) = &old else {
+            crate::log!("resume from {} refused: unknown transfer", st().label(&pid));
+            return req.fail(409, &t0("resume_bad"));
+        };
         path = PathBuf::from(o["path"].as_str().unwrap_or(""));
         if fs::metadata(part_of(&path)).map(|m| m.len()).unwrap_or(u64::MAX) != offset {
             return req.fail(409, &t0("resume_bad"));
@@ -508,6 +532,8 @@ pub fn peer_file(req: &mut Request) {
             }
         }
         Err(e) => {
+            crate::log!("receive from {} ({}) stopped: {e}{}", st().label(&pid), req.client,
+                        if verify { " (sender can resume)" } else { "" });
             if !verify {
                 let _ = fs::remove_file(&part); // pengirim lama tidak bisa melanjutkan
             }
@@ -539,6 +565,7 @@ pub fn peer_file_done(req: &mut Request) {
         }
     } else {
         let _ = fs::remove_file(&part);
+        crate::log!("receive from {}: checksum mismatch, file discarded", st().label(&pid));
         st().set_status(id, "failed", Some(t0("checksum_bad")));
     }
     req.send_json(json!({"ok": true}));

@@ -17,7 +17,7 @@ socket2 = "0.6.7"
 tao = "0.38.0"
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls", "json"] }
 uuid = { version = "1.29.3", features = ["v4"] }
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_SystemInformation"] }
 winreg = "0.56.0"
 wry = "0.58.2"
 

@@ -149,7 +149,10 @@ pub fn serve_conn(mut stream: TcpStream, handle: fn(&mut Request)) {
     let (r, mut writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) = if secure {
         match crate::secure::server(&mut stream) {
             Ok((r, w)) => (Box::new(r), Box::new(w)),
-            Err(_) => return,
+            Err(e) => {
+                crate::log!("encrypted handshake from {client} failed: {e}");
+                return;
+            }
         }
     } else {
         match (stream.try_clone(), stream.try_clone()) {
