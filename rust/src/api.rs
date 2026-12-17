@@ -15,6 +15,7 @@ use crate::{install, transfer, update, window, winutil, APP};
 const UI_HTML: &str = include_str!("../../ui.html");
 pub const ICON: &[u8] = include_bytes!("../../icon.ico");
 const LOGO: &[u8] = include_bytes!("../../sandymind-logo.png");
+const QRIS: &[u8] = include_bytes!("../../qris.jpg");
 
 pub fn handle(req: &mut Request) {
     if req.path.starts_with("/peer/") {
@@ -77,6 +78,7 @@ fn get(req: &mut Request) {
     match path.as_str() {
         "/" | "/index.html" => req.send_bytes(200, "text/html; charset=utf-8", UI_HTML.as_bytes(), "Cache-Control: no-store\r\n"),
         "/icon.ico" => req.send_bytes(200, "image/x-icon", ICON, "Cache-Control: max-age=3600\r\n"),
+        "/qris.jpg" => req.send_bytes(200, "image/jpeg", QRIS, "Cache-Control: max-age=3600\r\n"),
         "/sandymind-logo.png" => req.send_bytes(200, "image/png", LOGO, "Cache-Control: max-age=3600\r\n"),
         "/api/ping" => req.send_json(json!({"app": APP, "id": st().cfg().id})),
         "/api/state" => {

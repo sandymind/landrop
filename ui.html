@@ -127,6 +127,12 @@ input,textarea{font:inherit;color:inherit}
 .about .links .donate{background:#faae2b;border-color:#faae2b;color:#1d2330}
 .about .links .donate:hover{background:#ffbd4a;border-color:#ffbd4a;color:#1d2330}
 .about small{color:var(--muted);font-size:12px}
+.about .links .qris{background:#e8232f;border-color:#e8232f;color:#fff}
+.about .links .qris:hover{background:#ff3b47;border-color:#ff3b47;color:#fff}
+#qrisModal{z-index:1000}
+.qrisbox{text-align:center;width:min(380px,92vw);padding:18px 18px 16px}
+.qrisbox img{width:100%;max-height:72vh;object-fit:contain;border-radius:10px;background:#fff;display:block}
+.qrisbox p{margin:10px 0 12px;color:var(--muted);font-size:13px}
 .offline-note{font-size:12px;color:var(--muted);text-align:center;padding:4px 0 0}
 .upd{margin:-4px 0 16px;font-size:13px;color:var(--muted);min-height:20px}
 .upd .linkbtn{color:var(--accent);padding:0;font-size:13px;margin-left:6px}
@@ -235,6 +241,13 @@ input,textarea{font:inherit;color:inherit}
     </div>
   </div>
 </div>
+<div class="modal-bg" id="qrisModal">
+  <div class="modal qrisbox">
+    <img src="/qris.jpg" alt="QRIS Sandy Mind">
+    <p data-i18n="qrisHint"></p>
+    <button class="btn" id="closeQris" data-i18n="close"></button>
+  </div>
+</div>
 <div class="modal-bg" id="about">
   <div class="modal about">
     <img class="sm-logo" src="/sandymind-logo.png" alt="Sandy Mind">
@@ -245,6 +258,7 @@ input,textarea{font:inherit;color:inherit}
     <div class="links">
       <button data-link="website">🌐 <span data-i18n="website"></span><span style="font-weight:400;color:var(--muted)">sandymind.my.id</span></button>
       <button data-link="donate" class="donate">☕ <span data-i18n="donate"></span></button>
+      <button id="qrisBtn" class="qris">📱 <span data-i18n="qris"></span></button>
     </div>
     <small>© 2026 Sandy Mind · <span data-i18n="madeIn"></span></small><br>
     <button class="btn" id="closeAbout" style="margin-top:14px" data-i18n="close"></button>
@@ -281,7 +295,7 @@ const STR = {
     manualAdd:'Add a device manually (if it doesn\'t show up automatically)', manualPh:'e.g. 192.168.1.23', add:'Add',
     save:'Save', openSaveDir:'Open received folder', close:'Close', quit:'Quit LanDrop',
     aboutDesc:'Chat and send files between Windows laptops on the same network, as easy as AirDrop. No flash drive, no shared-folder setup, no internet. Send text, images, and files to one or all devices at once.',
-    website:'Sandy Mind Website', donate:'Support via Saweria', madeIn:'Made in Palu',
+    website:'Sandy Mind Website', donate:'Support via Saweria', qris:'Support via QRIS', qrisHint:'Scan with any e-wallet or banking app (GoPay, OVO, DANA, ShopeePay, m-banking). Thank you!', madeIn:'Made in Palu',
     version:v=>`Version ${v}`,
     allDevices:'All devices', device:'Device',
     sendToN:n=>`Send to ${n} online device${n>1?'s':''}`, noOnline:'No devices online',
@@ -330,7 +344,7 @@ const STR = {
     manualAdd:'Tambah perangkat manual (jika tidak muncul otomatis)', manualPh:'contoh: 192.168.1.23', add:'Tambah',
     save:'Simpan', openSaveDir:'Buka folder terima', close:'Tutup', quit:'Keluar LanDrop',
     aboutDesc:'Chat dan kirim file antar laptop Windows di jaringan yang sama, semudah AirDrop. Tanpa flashdisk, tanpa setting share folder, tanpa internet. Kirim teks, gambar, dan file ke satu atau semua perangkat sekaligus.',
-    website:'Website Sandy Mind', donate:'Dukung via Saweria', madeIn:'Dibuat di Palu',
+    website:'Website Sandy Mind', donate:'Dukung via Saweria', qris:'Dukung via QRIS', qrisHint:'Scan pakai e-wallet atau m-banking apa saja (GoPay, OVO, DANA, ShopeePay, dll). Terima kasih!', madeIn:'Dibuat di Palu',
     version:v=>`Versi ${v}`,
     allDevices:'Semua perangkat', device:'Perangkat',
     sendToN:n=>`Kirim ke ${n} perangkat online`, noOnline:'Tidak ada perangkat online',
@@ -717,10 +731,13 @@ $('ipSel').onchange = ()=>showPhone(true);
 $('closePhone').onclick = ()=>$('phone').classList.remove('show');
 $('phoneReset').onclick = async ()=>{ if(!confirm(t('phoneResetConfirm'))) return; await api('/api/phone-reset',{}).catch(()=>{}); showPhone(true); };
 $('closeAbout').onclick = ()=>{ $('about').classList.remove('show'); if(location.hash==='#about') history.replaceState(null,'',location.pathname); };
+$('qrisBtn').onclick = ()=>$('qrisModal').classList.add('show');
+$('closeQris').onclick = ()=>$('qrisModal').classList.remove('show');
+$('qrisModal').addEventListener('click', e=>{ if(e.target.id==='qrisModal') $('closeQris').onclick(); });
 $('about').addEventListener('click', e=>{ if(e.target.id==='about') $('closeAbout').onclick(); });
 document.querySelectorAll('#about [data-link]').forEach(b=>b.onclick=()=>api('/api/open-url',{link:b.dataset.link}).catch(err=>toast(t('fail', err.message))));
 window.addEventListener('hashchange', ()=>{ if(location.hash==='#about') showAbout(); });
-document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ $('about').classList.remove('show'); $('settings').classList.remove('show'); $('lightbox').classList.remove('show'); } });
+document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ if($('qrisModal').classList.contains('show')){ $('qrisModal').classList.remove('show'); return; } $('about').classList.remove('show'); $('settings').classList.remove('show'); $('lightbox').classList.remove('show'); } });
 $('quitBtn').onclick = async ()=>{
   if(!confirm(t('quitConfirm'))) return;
   await api('/api/quit',{}).catch(()=>{}); document.body.innerHTML=`<div class="placeholder">${t('closedMsg')}</div>`;
