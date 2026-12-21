@@ -713,6 +713,28 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             ],
+            if (s['overlay'] != true && s['kind'] == 'tv') ...[
+              _label(tr('New-file pop-up', 'Pop-up file masuk')),
+              Text(
+                  tr('Allow "Display over other apps" so a pop-up appears while watching YouTube or other apps.',
+                      'Izinkan "Tampil di atas aplikasi lain" agar pop-up muncul saat menonton YouTube atau aplikasi lain.'),
+                  style: const TextStyle(color: Colors.orange)),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton(
+                  onPressed: () async {
+                    final ok = await core.invokeMethod<bool>('requestOverlay');
+                    if (ok != true && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                          content: Text(tr('If no settings screen opened, run on a laptop: adb shell appops set id.sandymind.landrop SYSTEM_ALERT_WINDOW allow',
+                              'Kalau layar pengaturan tidak terbuka, jalankan dari laptop: adb shell appops set id.sandymind.landrop SYSTEM_ALERT_WINDOW allow'))));
+                    }
+                  },
+                  child: Text(tr('Allow pop-up', 'Izinkan pop-up')),
+                ),
+              ),
+            ],
             _label(tr('Save folder', 'Folder simpan')),
             Text('${s['save_dir']}', style: const TextStyle(fontSize: 16)),
             const SizedBox(height: 8),

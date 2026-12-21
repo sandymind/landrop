@@ -31,6 +31,7 @@ class MainActivity : FlutterActivity() {
         Core.start(this)
         if (Core.isTv) LanDropService.start(this)
         takeShare(intent)
+        takePlay(intent)
         Core.listeners.add(listener)
         EventChannel(engine.dartExecutor.binaryMessenger, "landrop/events").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(args: Any?, s: EventChannel.EventSink) { sink = s }
@@ -39,7 +40,8 @@ class MainActivity : FlutterActivity() {
         MethodChannel(engine.dartExecutor.binaryMessenger, "landrop/core").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
-                    "state" -> result.success(Core.stateJson().put("all_files", hasAllFiles()).toString())
+                    "state" -> result.success(Core.stateJson().put("all_files", hasAllFiles()).put("overlay", Popup.canOverlay(this)).toString())
+                    "requestOverlay" -> result.success(requestOverlay())
                     "volumes" -> result.success(volumes().toString())
                     "dirs" -> result.success(dirs(call.argument<String>("path")!!).toString())
                     "mkdir" -> {
@@ -50,7 +52,7 @@ class MainActivity : FlutterActivity() {
                     "setName" -> { Core.name = call.argument<String>("name")!!.trim().take(60).ifEmpty { Core.name }; Core.saveCfg(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "setKey" -> { Core.key = call.argument<String>("key")!!.trim(); Core.saveCfg(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "resetLink" -> { Core.phoneToken = Core.newId(); Core.saveCfg(); Phone.kickAll(); Core.emit("cfg", JSONObject()); result.success(true) }
-                    "open" -> result.success(open(call.argument<String>("id")!!))
+                    "open" -> result.success(Popup.open(this, call.argument<String>("id")!!))
                     "delete" -> {
                         val id = call.argument<String>("id")!!
                         val m = Core.findMsg(id)
@@ -127,6 +129,7 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         takeShare(intent)
+        takePlay(intent)
     }
 
     @Deprecated("Deprecated in Java")
@@ -193,13 +196,32 @@ class MainActivity : FlutterActivity() {
         return out
     }
 
-    private fun open(id: String): String {
-        val m = Core.findMsg(id) ?: return "missing"
-        val f = File(m.optString("path"))
-        if (!f.isFile) return "missing"
-        val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
-        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, m.optString("mime", Handlers.mimeOf(f.name)))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        return try { startActivity(i); "ok" } catch (e: Exception) { "noapp" }
+    private fun requestOverlay(): Boolean {
+        if (Popup.canOverlay(this)) return true
+        for (i in listOf(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION),
+        )) {
+            try { startActivity(i); return false } catch (_: Exception) {}
+        }
+        return false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Popup.uiVisible = true
+        Popup.dismiss()
+    }
+
+    override fun onPause() {
+        Popup.uiVisible = false
+        super.onPause()
+    }
+
+    /** Dari notifikasi file masuk: langsung putar. */
+    private fun takePlay(intent: Intent?) {
+        val id = intent?.getStringExtra("play")?.takeIf { it.isNotEmpty() } ?: return
+        intent.removeExtra("play")
+        Popup.open(this, id)
     }
 }

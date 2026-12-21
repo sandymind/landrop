@@ -79,6 +79,7 @@ The TV shows up on the laptops like any other device, and phones send to it by s
 - Files can be saved straight to a USB flash drive: **Settings → Choose folder**. The drive must be **exFAT or FAT32** (Android TV mounts NTFS read-only), and LanDrop needs "All files access". Some TVs (e.g. TCL) have no screen for that permission; grant it once from a laptop with `adb shell appops set id.sandymind.landrop MANAGE_EXTERNAL_STORAGE allow`.
 - Flash drives on many TVs write very slowly, so files first land in the TV's own storage (playable right away) and are then moved to the flash drive in the background.
 - A new video pops up with **Play now**; everything received is listed and plays with the TV's video player.
+- While the TV shows another app (YouTube, a video player…), a small card appears in the corner: **OK** plays the new file, **BACK** closes it and the video keeps playing. This needs "Display over other apps" (**Settings → Allow pop-up**); on TVs without that screen run `adb shell appops set id.sandymind.landrop SYSTEM_ALERT_WINDOW allow`. Without it, a normal notification is shown.
 - Same encryption and resumable, checksum-verified transfers as between laptops. Source: `app/` (Flutter UI + Kotlin core).
 
 ## Tray icon

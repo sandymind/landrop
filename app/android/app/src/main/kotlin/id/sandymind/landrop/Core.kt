@@ -151,6 +151,7 @@ object Core {
     fun emit(event: String, data: JSONObject) {
         for (l in listeners) try { l(event, data) } catch (_: Exception) {}
         Phone.onEvent(event, data)
+        if (event == "received" || event == "text") try { Popup.onEvent(event, data) } catch (_: Exception) {}
     }
 
     // ------------------------------------------------------------ riwayat
