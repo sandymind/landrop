@@ -195,7 +195,7 @@ object Core {
         if (findMsg(mid)?.has("dest") == true) Mover.kick() // singgah di memori TV, pindah ke flashdisk
         else MediaScannerConnection.scanFile(app, arrayOf(path.absolutePath), null, null)
         Log.w("received ${path.name} (${path.length()} bytes) from ${label(pid)}")
-        emit("received", JSONObject().put("id", mid).put("name", path.name).put("from", label(pid)))
+        emit("received", JSONObject().put("id", mid).put("name", path.name).put("from", label(pid)).put("peer", pid))
     }
 
     // ------------------------------------------------------------ perangkat

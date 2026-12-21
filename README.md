@@ -68,7 +68,8 @@ One APK runs on both Android TV and Android phones (download `LanDrop-Android-x.
 
 ### Phone
 
-- Send from the Gallery or any app: **Share → LanDrop**, then pick a laptop or TV. Or open LanDrop and tap **Files** (or 💬 for text/links) next to a device.
+- Chat-style, like LanDrop on Windows: the main screen lists your devices (online first, with the last message), tap one to open the conversation. Send text with the message box and files with 📎; received photos show as thumbnails, tap a file to open it, long-press a message to copy, delete or block.
+- Send from the Gallery or any app: **Share → LanDrop**, pick a laptop or TV, and the conversation opens with the transfer in progress (shared text/links land in the message box, ready to send).
 - Devices on the same Wi-Fi appear automatically. Transfers are encrypted, resume after a dropped connection and are checksum-verified; they keep going with the screen off.
 - Files received from others go to **Download/LanDrop**. The QR button lets a phone without the app send to this one through its browser (keep LanDrop open).
 - Install: open the APK on the phone and allow installing from that source (Android 7.0+).

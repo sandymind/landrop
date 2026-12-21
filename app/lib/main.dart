@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'phone_chat.dart';
+
 const core = MethodChannel('landrop/core');
 const events = EventChannel('landrop/events');
 
@@ -145,6 +147,18 @@ class _HomeState extends State<Home> {
       _handleShare();
       return;
     }
+    if (store.isPhone && e['peer'] != null && e['peer'] == ChatPage.current) return; // sudah terlihat di chat
+    if (store.isPhone) {
+      // HP: bilah kecil di bawah + tombol Lihat ke percakapannya (tanpa dialog yang menghalangi)
+      final pid = '${e['peer'] ?? ''}';
+      final what = e['event'] == 'text' ? '${e['text']}' : '📎 ${e['name']}';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 6),
+        content: Text('${e['from']}: $what', maxLines: 2, overflow: TextOverflow.ellipsis),
+        action: pid.isEmpty ? null : SnackBarAction(label: tr('View', 'Lihat'), onPressed: () => _openChat(pid)),
+      ));
+      return;
+    }
     if (e['event'] == 'text') {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         duration: const Duration(seconds: 10),
@@ -215,6 +229,7 @@ class _HomeState extends State<Home> {
     if (r == null) return;
     if (r == 'block') {
       await core.invokeMethod('block', {'id': m['peer']});
+      if (mounted && ChatPage.current == m['peer']) Navigator.of(context).popUntil((r) => r.isFirst);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(tr('${m['from']} is blocked. Unblock in Settings.', '${m['from']} diblokir. Buka blokir di Pengaturan.'))));
@@ -453,103 +468,22 @@ class _HomeState extends State<Home> {
   // ---------------------------------------------------------------- HP
   IconData _kindIcon(String? k) => k == 'tv' ? Icons.tv : k == 'phone' ? Icons.smartphone : Icons.laptop;
 
-  Widget _phone(Map<String, dynamic> s) {
-    final peers = (s['peers'] as List?) ?? [];
-    final items = store.history;
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: panel,
-        titleSpacing: 12,
-        title: Row(children: [
-          Image.asset('assets/icon.png', width: 28, height: 28),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('LanDrop', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              Text('${s['name']}', style: const TextStyle(fontSize: 12, color: muted), overflow: TextOverflow.ellipsis),
-            ]),
-          ),
-        ]),
-        actions: [
-          IconButton(tooltip: tr('Receive from a phone', 'Terima dari HP lain'), icon: const Icon(Icons.qr_code_2), onPressed: () => _showLink(s)),
-          IconButton(
-            tooltip: tr('Settings', 'Pengaturan'),
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () async {
-              await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(store: store)));
-              store.refresh();
-            },
-          ),
-          IconButton(tooltip: tr('About', 'Tentang'), icon: const Icon(Icons.info_outline), onPressed: () => showAbout(context, '${s['version']}')),
-        ],
-      ),
-      body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-          child: Text(tr('SEND TO', 'KIRIM KE'), style: const TextStyle(color: muted, fontSize: 12, letterSpacing: 1)),
-        ),
-        if (peers.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Row(children: [
-              const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(tr('Looking for devices… Open LanDrop on the laptop or TV, on the same Wi-Fi.',
-                    'Mencari perangkat… Buka LanDrop di laptop atau TV, di Wi-Fi yang sama.'),
-                    style: const TextStyle(color: muted, fontSize: 13)),
-              ),
-            ]),
-          ),
-        for (final p in peers)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-            child: Material(
-              color: panel,
-              borderRadius: BorderRadius.circular(12),
-              child: ListTile(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                leading: Icon(_kindIcon(p['kind'] as String?), color: Colors.greenAccent),
-                title: Text('${p['name']}', overflow: TextOverflow.ellipsis),
-                subtitle: Text('${p['host']}', style: const TextStyle(color: muted, fontSize: 12), overflow: TextOverflow.ellipsis),
-                onTap: () => _pickAndSend(p as Map),
-                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(tooltip: tr('Send text', 'Kirim teks'), icon: const Icon(Icons.chat_bubble_outline), onPressed: () => _sendText(p as Map)),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
-                    onPressed: () => _pickAndSend(p as Map),
-                    icon: const Icon(Icons.upload, size: 18),
-                    label: Text(tr('Files', 'File')),
-                  ),
-                ]),
-              ),
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: Text(tr('HISTORY', 'RIWAYAT'), style: const TextStyle(color: muted, fontSize: 12, letterSpacing: 1)),
-        ),
-        Expanded(
-          child: items.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      tr('Tap a device to send photos, videos or files.\nTip: in the Gallery, choose Share → LanDrop.',
-                          'Ketuk perangkat untuk kirim foto, video atau file.\nTips: di Galeri, pilih Bagikan → LanDrop.'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: muted, fontSize: 14, height: 1.5),
-                    ),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 4, 12),
-                  itemCount: items.length,
-                  itemBuilder: (c, i) => _item(items[i] as Map, false),
-                ),
-        ),
-      ]),
-    );
+  Widget _phone(Map<String, dynamic> s) => ChatList(
+        store: store,
+        onOpen: (c) => _openChat(c.id),
+        onQr: () => _showLink(s),
+        onSettings: () async {
+          await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(store: store)));
+          store.refresh();
+        },
+        onAbout: () => showAbout(context, '${s['version']}'),
+      );
+
+  void _openChat(String id, [String text = '']) {
+    if (ChatPage.current == id && text.isEmpty) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    Navigator.push(context, MaterialPageRoute(
+        builder: (_) => ChatPage(store: store, peerId: id, openFile: openFile, deleteItem: deleteItem, initialText: text)));
   }
 
   void _showLink(Map<String, dynamic> s) {
@@ -577,39 +511,6 @@ class _HomeState extends State<Home> {
         actions: [TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('Close', 'Tutup')))],
       ),
     );
-  }
-
-  Future<void> _pickAndSend(Map peer) async {
-    final r = await core.invokeMethod<String>('pick');
-    if (r == null) return;
-    final files = jsonDecode(r) as List;
-    await core.invokeMethod('send', {'peer': peer['id'], 'uris': [for (final f in files) f['uri']]});
-    _sentToast(peer, files.length);
-  }
-
-  void _sentToast(Map peer, int n) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(tr('Sending $n file(s) to ${peer['name']}…', 'Mengirim $n file ke ${peer['name']}…'))));
-  }
-
-  Future<void> _sendText(Map peer, [String initial = '']) async {
-    final c = TextEditingController(text: initial);
-    final text = await showDialog<String>(
-      context: context,
-      builder: (d) => AlertDialog(
-        backgroundColor: panel,
-        title: Text(tr('Text to ${peer['name']}', 'Teks ke ${peer['name']}')),
-        content: TextField(controller: c, autofocus: true, minLines: 1, maxLines: 6,
-            decoration: InputDecoration(hintText: tr('Message or link', 'Pesan atau link'))),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(d), child: Text(tr('Cancel', 'Batal'))),
-          FilledButton(onPressed: () => Navigator.pop(d, c.text), child: Text(tr('Send', 'Kirim'))),
-        ],
-      ),
-    );
-    if (text == null || text.trim().isEmpty) return;
-    await core.invokeMethod('sendText', {'peer': peer['id'], 'text': text});
   }
 
   bool _shareOpen = false;
@@ -675,10 +576,10 @@ class _HomeState extends State<Home> {
     _shareOpen = false;
     if (peer == null) return true;
     if (isText) {
-      await _sendText(peer, items.first['text'] as String);
+      _openChat(peer['id'] as String, items.first['text'] as String);
     } else {
       await core.invokeMethod('send', {'peer': peer['id'], 'uris': [for (final f in items) f['uri']]});
-      _sentToast(peer, items.length);
+      _openChat(peer['id'] as String);
     }
     return true;
   }
