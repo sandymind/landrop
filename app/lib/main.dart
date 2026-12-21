@@ -946,10 +946,19 @@ class AboutBox extends StatelessWidget {
     );
   }
 
+  /// HP: buka di browser. TV (tanpa browser) atau gagal: tampilkan QR untuk discan pakai HP.
+  Future<void> _link(BuildContext context, String title, String url) async {
+    if (deviceKind != 'tv') {
+      final ok = await core.invokeMethod<bool>('openUrl', {'url': url}).catchError((_) => false);
+      if (ok == true) return;
+    }
+    if (context.mounted) _scan(context, title, link: url);
+  }
+
   Widget _btn(BuildContext context, {required Widget child, required VoidCallback onTap, Color? bgColor, Color? fg}) {
     return SizedBox(
       width: double.infinity,
-      height: 40,
+      height: 48,
       child: FilledButton(
         style: FilledButton.styleFrom(
           backgroundColor: bgColor ?? bg,
@@ -968,11 +977,11 @@ class AboutBox extends StatelessWidget {
     return Dialog(
       backgroundColor: panel,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      insetPadding: const EdgeInsets.symmetric(vertical: 12),
+      insetPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 20),
       child: SizedBox(
         width: 440,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(32, 20, 32, 14),
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 14),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Image.asset('assets/sandymind-logo-white.png', width: 150),
             const SizedBox(height: 10),
@@ -996,16 +1005,20 @@ class AboutBox extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             _btn(context,
-                onTap: () => _scan(context, 'Sandy Mind Website', link: 'https://sandymind.my.id'),
-                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  const Text('🌐  Sandy Mind Website  ', style: TextStyle(fontWeight: FontWeight.w600)),
-                  const Text('sandymind.my.id', style: TextStyle(color: muted)),
-                ])),
+                onTap: () => _link(context, 'Sandy Mind Website', 'https://sandymind.my.id'),
+                child: const Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: '🌐  Website  ', style: TextStyle(fontWeight: FontWeight.w600)),
+                    TextSpan(text: 'sandymind.my.id', style: TextStyle(color: muted, fontWeight: FontWeight.normal)),
+                  ]),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                )),
             const SizedBox(height: 8),
             _btn(context,
                 bgColor: const Color(0xFFFAAE2B),
                 fg: const Color(0xFF1D2330),
-                onTap: () => _scan(context, tr('Support via Saweria', 'Dukung via Saweria'), link: 'https://saweria.co/sandymind'),
+                onTap: () => _link(context, tr('Support via Saweria', 'Dukung via Saweria'), 'https://saweria.co/sandymind'),
                 child: Text('☕  ${tr('Support via Saweria', 'Dukung via Saweria')}', style: const TextStyle(fontWeight: FontWeight.w600))),
             const SizedBox(height: 8),
             _btn(context,

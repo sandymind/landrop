@@ -61,6 +61,11 @@ class MainActivity : FlutterActivity() {
                     "setName" -> { Core.name = call.argument<String>("name")!!.trim().take(60).ifEmpty { Core.name }; Core.saveCfg(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "setKey" -> { Core.key = call.argument<String>("key")!!.trim(); Core.saveCfg(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "resetLink" -> { Core.phoneToken = Core.newId(); Core.saveCfg(); Phone.kickAll(); Core.emit("cfg", JSONObject()); result.success(true) }
+                    "openUrl" -> result.success(try {
+                        startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(call.argument<String>("url")!!))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    } catch (e: Exception) { false })
                     "open" -> result.success(Popup.open(this, call.argument<String>("id")!!))
                     "delete" -> {
                         val id = call.argument<String>("id")!!
