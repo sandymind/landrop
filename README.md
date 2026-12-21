@@ -60,6 +60,16 @@ No app needed — phones use their browser:
 - **New QR code (disconnect phones)** in that dialog makes the old QR code stop working and disconnects all phones. Anyone with the current QR code can send to this laptop, so don't share a photo of it.
 - Keep the phone screen on while it's sending a large file; phones may stop the browser in the background.
 
+## Android TV
+
+LanDrop also runs on Android TV (download `LanDrop-TV-x.y.z.apk` from the [TV releases](https://github.com/sandymind/landrop/releases?q=tv-v&expanded=true)). The TV shows up on the laptops like any other device, and phones send to it by scanning the QR code on the TV screen, with no app needed on the phone.
+
+- Install: copy the APK to the TV (flash drive, the *Downloader* app or *Send Files to TV*) and allow "Install unknown apps".
+- Files can be saved straight to a USB flash drive: **Settings → Choose folder**. The drive must be **exFAT or FAT32** (Android TV mounts NTFS read-only), and LanDrop needs "All files access". Some TVs (e.g. TCL) have no screen for that permission; grant it once from a laptop with `adb shell appops set id.sandymind.landrop MANAGE_EXTERNAL_STORAGE allow`.
+- Flash drives on many TVs write very slowly, so files first land in the TV's own storage (playable right away) and are then moved to the flash drive in the background.
+- A new video pops up with **Play now**; everything received is listed and plays with the TV's video player.
+- Same encryption and resumable, checksum-verified transfers as between laptops. Source: `app/` (Flutter UI + Kotlin core).
+
 ## Tray icon
 - **Left-click** the ⇄ tray icon: open the LanDrop window.
 - **Right-click**: open the received files folder, see how many devices are online, toggle start with Windows, or **Quit**.

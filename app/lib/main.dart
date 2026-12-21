@@ -105,10 +105,22 @@ class _HomeState extends State<Home> {
   final store = Store();
   StreamSubscription? _sub;
 
+  static bool _aboutShown = false;
+
   @override
   void initState() {
     super.initState();
     _sub = store.incoming.listen(_onIncoming);
+    store.addListener(_firstAbout);
+  }
+
+  void _firstAbout() {
+    if (_aboutShown || store.s.isEmpty) return;
+    _aboutShown = true;
+    store.removeListener(_firstAbout);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showAbout(context, '${store.s['version']}');
+    });
   }
 
   @override
@@ -244,17 +256,27 @@ class _HomeState extends State<Home> {
               Text(tr('No devices yet', 'Belum ada perangkat'), style: const TextStyle(color: muted, fontSize: 14)),
           ]),
         ),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: () async {
-              await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(store: store)));
-              store.refresh();
-            },
-            icon: const Icon(Icons.settings),
-            label: Text(tr('Settings', 'Pengaturan')),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(store: store)));
+                store.refresh();
+              },
+              icon: const Icon(Icons.settings),
+              label: Text(tr('Settings', 'Pengaturan')),
+            ),
           ),
-        ),
+          const SizedBox(width: 10),
+          OutlinedButton(
+            onPressed: () => showAbout(context, '${s['version']}'),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.info_outline, size: 18),
+              const SizedBox(width: 6),
+              Text(tr('About', 'Tentang')),
+            ]),
+          ),
+        ]),
       ]),
     );
   }
@@ -581,6 +603,121 @@ class _FolderPickerState extends State<FolderPicker> {
                   Padding(padding: const EdgeInsets.all(20), child: Text(tr('No subfolders', 'Tidak ada subfolder'), style: const TextStyle(color: muted))),
               ]),
             ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+
+// ------------------------------------------------------------------ tentang (Sandy Mind)
+void showAbout(BuildContext context, String version) {
+  showDialog(context: context, builder: (c) => AboutBox(version: version));
+}
+
+class AboutBox extends StatelessWidget {
+  final String version;
+  const AboutBox({super.key, required this.version});
+
+  /// TV tidak bisa membuka website/pembayaran: tampilkan QR untuk discan pakai HP.
+  void _scan(BuildContext context, String title, {String? link, String? image}) {
+    showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: panel,
+        title: Text(title, textAlign: TextAlign.center),
+        content: SizedBox(width: 380, child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (image != null)
+            ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.asset(image, height: 300))
+          else
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+              child: QrImageView(data: link!, size: 220, padding: EdgeInsets.zero),
+            ),
+          const SizedBox(height: 12),
+          Text(
+            image != null
+                ? tr('Scan with any e-wallet or banking app (GoPay, OVO, DANA, ShopeePay, m-banking). Thank you!',
+                    'Scan pakai e-wallet atau m-banking apa saja (GoPay, OVO, DANA, ShopeePay, dll). Terima kasih!')
+                : '${tr('Scan with your phone camera', 'Scan pakai kamera HP')}\n$link',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: muted, fontSize: 14, height: 1.4),
+          ),
+        ])),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [FilledButton.tonal(autofocus: true, onPressed: () => Navigator.pop(c), child: Text(tr('Close', 'Tutup')))],
+      ),
+    );
+  }
+
+  Widget _btn(BuildContext context, {required Widget child, required VoidCallback onTap, Color? bgColor, Color? fg}) {
+    return SizedBox(
+      width: double.infinity,
+      height: 40,
+      child: FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: bgColor ?? bg,
+          foregroundColor: fg ?? Colors.white,
+          side: bgColor == null ? const BorderSide(color: line) : null,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+        onPressed: onTap,
+        child: child,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: panel,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      insetPadding: const EdgeInsets.symmetric(vertical: 12),
+      child: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(32, 20, 32, 14),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Image.asset('assets/sandymind-logo-white.png', width: 150),
+            const SizedBox(height: 10),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Image.asset('assets/icon.png', width: 26, height: 26),
+              const SizedBox(width: 10),
+              const Text('LanDrop', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            ]),
+            const SizedBox(height: 4),
+            Text(tr('Version $version for Android TV', 'Versi $version untuk Android TV'), style: const TextStyle(color: muted, fontSize: 14)),
+            const SizedBox(height: 8),
+            Text(
+              tr('Send videos, photos and files from phones and laptops to this TV over the same Wi-Fi. No flash drive swapping, no cables, no internet.',
+                  'Kirim video, foto dan file dari HP dan laptop ke TV ini lewat Wi-Fi yang sama. Tanpa bongkar-pasang flashdisk, tanpa kabel, tanpa internet.'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, height: 1.4),
+            ),
+            const SizedBox(height: 12),
+            _btn(context,
+                onTap: () => _scan(context, 'Sandy Mind Website', link: 'https://sandymind.my.id'),
+                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  const Text('🌐  Sandy Mind Website  ', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const Text('sandymind.my.id', style: TextStyle(color: muted)),
+                ])),
+            const SizedBox(height: 8),
+            _btn(context,
+                bgColor: const Color(0xFFFAAE2B),
+                fg: const Color(0xFF1D2330),
+                onTap: () => _scan(context, tr('Support via Saweria', 'Dukung via Saweria'), link: 'https://saweria.co/sandymind'),
+                child: Text('☕  ${tr('Support via Saweria', 'Dukung via Saweria')}', style: const TextStyle(fontWeight: FontWeight.w600))),
+            const SizedBox(height: 8),
+            _btn(context,
+                bgColor: const Color(0xFFE8232F),
+                onTap: () => _scan(context, tr('Support via QRIS', 'Dukung via QRIS'), image: 'assets/qris.jpg'),
+                child: Text('📱  ${tr('Support via QRIS', 'Dukung via QRIS')}', style: const TextStyle(fontWeight: FontWeight.w600))),
+            const SizedBox(height: 10),
+            Text('© 2026 Sandy Mind · ${tr('Made in Palu', 'Dibuat di Palu')}', style: const TextStyle(color: muted, fontSize: 13)),
+            const SizedBox(height: 8),
+            FilledButton.tonal(autofocus: true, onPressed: () => Navigator.pop(context), child: Text(tr('Close', 'Tutup'))),
           ]),
         ),
       ),
