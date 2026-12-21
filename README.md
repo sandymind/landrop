@@ -60,9 +60,20 @@ No app needed — phones use their browser:
 - **New QR code (disconnect phones)** in that dialog makes the old QR code stop working and disconnects all phones. Anyone with the current QR code can send to this laptop, so don't share a photo of it.
 - Keep the phone screen on while it's sending a large file; phones may stop the browser in the background.
 
-## Android TV
+## Android (TV and phone)
 
-LanDrop also runs on Android TV (download `LanDrop-TV-x.y.z.apk` from the [TV releases](https://github.com/sandymind/landrop/releases?q=tv-v&expanded=true)). The TV shows up on the laptops like any other device, and phones send to it by scanning the QR code on the TV screen, with no app needed on the phone.
+One APK runs on both Android TV and Android phones (download `LanDrop-Android-x.y.z.apk` from the [Android releases](https://github.com/sandymind/landrop/releases?q=android-v&expanded=true); older TV-only builds are under `tv-v`). It detects which one it is on.
+
+### Phone
+
+- Send from the Gallery or any app: **Share → LanDrop**, then pick a laptop or TV. Or open LanDrop and tap **Files** (or 💬 for text/links) next to a device.
+- Devices on the same Wi-Fi appear automatically. Transfers are encrypted, resume after a dropped connection and are checksum-verified; they keep going with the screen off.
+- Files received from others go to **Download/LanDrop**. The QR button lets a phone without the app send to this one through its browser (keep LanDrop open).
+- Install: open the APK on the phone and allow installing from that source (Android 7.0+).
+
+### TV
+
+The TV shows up on the laptops like any other device, and phones send to it by scanning the QR code on the TV screen, with no app needed on the phone.
 
 - Install: copy the APK to the TV (flash drive, the *Downloader* app or *Send Files to TV*) and allow "Install unknown apps".
 - Files can be saved straight to a USB flash drive: **Settings → Choose folder**. The drive must be **exFAT or FAT32** (Android TV mounts NTFS read-only), and LanDrop needs "All files access". Some TVs (e.g. TCL) have no screen for that permission; grant it once from a laptop with `adb shell appops set id.sandymind.landrop MANAGE_EXTERNAL_STORAGE allow`.
