@@ -83,6 +83,13 @@ const L = {
       queued:'Menunggu…', today:'Hari ini', yesterday:'Kemarin'},
 };
 let T = L.en;
+// Terhubung ke LanDrop di TV Android: ganti kata "laptop" dengan "TV"
+function toTv(){
+  Object.assign(L.en, {connected:'Connected to TV', empty:'Send videos, photos and files to this TV.<br>They are saved straight to the TV storage.',
+    fromLaptop:'From TV', relinkP:'Open LanDrop on the TV, then scan the QR code again.'});
+  Object.assign(L.id, {connected:'Terhubung ke TV', empty:'Kirim video, foto dan file ke TV ini.<br>File langsung tersimpan di penyimpanan TV.',
+    fromLaptop:'Dari TV', relinkP:'Buka LanDrop di TV, lalu pindai QR code-nya lagi.'});
+}
 const $ = id => document.getElementById(id);
 const st = { history:[], uploads:[], online:false, progress:{} };
 const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -214,6 +221,7 @@ function upload(u){
 let es = null;
 async function load(){
   const s = await api('/m/api/state');
+  if(s.me.kind==='tv') toTv();
   setLang(s.lang); $('lapName').textContent = s.me.name;
   st.history = s.history; render(true);
 }
