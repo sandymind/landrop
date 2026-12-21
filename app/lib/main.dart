@@ -60,6 +60,118 @@ String fmtTime(int ts) {
   return '${d.day}/${d.month} $hm';
 }
 
+// ---------------------------------------------------------------- update otomatis (GitHub Releases)
+final updateProgress = StreamController<Map<String, dynamic>>.broadcast();
+bool _updateOpen = false;
+
+String _mb(num b) => '${(b / 1048576).toStringAsFixed(1)} MB';
+
+/// Cek versi baru. manual = dari tombol (tampilkan juga "sudah terbaru" / gagal).
+Future<void> checkUpdate(BuildContext context, {bool manual = false}) async {
+  if (_updateOpen) return;
+  Map<String, dynamic> r;
+  try {
+    r = jsonDecode((await core.invokeMethod<String>('checkUpdate', {'manual': manual}))!) as Map<String, dynamic>;
+  } catch (_) {
+    return;
+  }
+  if (!context.mounted) return;
+  if (r['prompt'] == true) {
+    await _offerUpdate(context, r);
+  } else if (manual) {
+    final msg = r['error'] != null
+        ? tr('Could not check for updates. Check the internet connection.', 'Gagal mengecek pembaruan. Periksa koneksi internet.')
+        : tr('LanDrop ${r['current']} is the latest version.', 'LanDrop ${r['current']} sudah versi terbaru.');
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), persist: false));
+  }
+}
+
+Future<void> _offerUpdate(BuildContext context, Map<String, dynamic> r) async {
+  _updateOpen = true;
+  final notes = '${r['notes'] ?? ''}'
+      .replaceAll(RegExp(r'^#+\s*', multiLine: true), '')
+      .replaceAll('**', '')
+      .trim();
+  final go = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      icon: const Icon(Icons.system_update_rounded, size: 36),
+      title: Text(tr('LanDrop ${r['latest']} is available', 'LanDrop ${r['latest']} tersedia')),
+      content: SizedBox(
+        width: 460,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(tr('You have ${r['current']}. Download: ${_mb(r['size'] ?? 0)}.', 'Versi kamu ${r['current']}. Unduhan: ${_mb(r['size'] ?? 0)}.'),
+              style: const TextStyle(color: muted)),
+          if (notes.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: SingleChildScrollView(child: Text(notes, style: const TextStyle(fontSize: 14, height: 1.4))),
+            ),
+          ],
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('Later', 'Nanti'))),
+        FilledButton(autofocus: true, onPressed: () => Navigator.pop(c, true), child: Text(tr('Update', 'Perbarui'))),
+      ],
+    ),
+  );
+  if (go != true || !context.mounted) {
+    _updateOpen = false;
+    return;
+  }
+  await core.invokeMethod('downloadUpdate');
+  if (!context.mounted) {
+    _updateOpen = false;
+    return;
+  }
+  await showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (c) => StreamBuilder<Map<String, dynamic>>(
+      stream: updateProgress.stream,
+      builder: (c, snap) {
+        final d = snap.data ?? const {};
+        final total = (d['total'] ?? r['size'] ?? 0) as num;
+        final done = (d['done'] ?? 0) as num;
+        final String msg;
+        var finished = false;
+        if (d['error'] != null) {
+          finished = true;
+          msg = d['error'] == 'perm'
+              ? tr('This device does not allow installing apps from LanDrop. Download the APK from GitHub instead.',
+                  'Perangkat ini tidak mengizinkan LanDrop memasang aplikasi. Unduh APK dari GitHub saja.')
+              : tr('Download failed: ${d['error']}', 'Gagal mengunduh: ${d['error']}');
+        } else if (d['perm'] == true) {
+          finished = true;
+          msg = tr('Allow LanDrop to install apps (the settings screen that just opened), then come back: the installer opens by itself.',
+              'Izinkan LanDrop memasang aplikasi (di layar pengaturan yang terbuka), lalu kembali: pemasang terbuka sendiri.');
+        } else if (d['ready'] == true) {
+          finished = true;
+          msg = tr('Downloaded. Choose Install / Update on the next screen.', 'Selesai diunduh. Pilih Instal / Perbarui di layar berikutnya.');
+        } else {
+          msg = tr('Downloading… ${_mb(done)} of ${_mb(total)}', 'Mengunduh… ${_mb(done)} dari ${_mb(total)}');
+        }
+        return AlertDialog(
+          title: Text('LanDrop ${r['latest']}'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (!finished) ...[
+              LinearProgressIndicator(value: total > 0 ? (done / total).clamp(0, 1).toDouble() : null),
+              const SizedBox(height: 12),
+            ],
+            Text(msg, style: const TextStyle(height: 1.4)),
+          ]),
+          actions: [
+            if (finished) FilledButton.tonal(autofocus: true, onPressed: () => Navigator.pop(c), child: Text(tr('Close', 'Tutup'))),
+          ],
+        );
+      },
+    ),
+  );
+  _updateOpen = false;
+}
+
 /// Status dari sisi Kotlin (server LanDrop).
 class Store extends ChangeNotifier {
   Map<String, dynamic> s = {};
@@ -80,8 +192,13 @@ class Store extends ChangeNotifier {
         notifyListeners();
         return;
       }
+      if (ev == 'update_progress') {
+        updateProgress.add(data);
+        return;
+      }
+      if (ev == 'update') return;
       if (ev == 'msg' && data['dest'] == null) moving.remove(data['id']);
-      if (ev == 'received' || ev == 'text' || ev == 'share' || ev == 'ask' || ev == 'ask_done') _incoming.add({'event': ev, ...data});
+      if (ev == 'received' || ev == 'text' || ev == 'share' || ev == 'ask' || ev == 'ask_done' || ev == 'update_prompt') _incoming.add({'event': ev, ...data});
       if (ev == 'msg' && data['status'] != 'receiving') progress.remove(data['id']);
       _t?.cancel();
       _t = Timer(const Duration(milliseconds: 150), refresh);
@@ -120,6 +237,10 @@ class _HomeState extends State<Home> {
     _sub = store.incoming.listen(_onIncoming);
     store.addListener(_firstAbout);
     store.addListener(_checkAsking);
+    // versi baru? (paling sering sekali sehari per versi, kecuali dibuka dari kartu TV)
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted) checkUpdate(context);
+    });
   }
 
   void _firstAbout() {
@@ -185,6 +306,10 @@ class _HomeState extends State<Home> {
 
   void _onIncoming(Map<String, dynamic> e) async {
     if (!mounted) return;
+    if (e['event'] == 'update_prompt') {
+      checkUpdate(context, manual: true);
+      return;
+    }
     if (e['event'] == 'ask') {
       _ask(e);
       return;
@@ -1043,6 +1168,14 @@ class AboutBox extends StatelessWidget {
                 bgColor: const Color(0xFFE8232F),
                 onTap: () => _scan(context, tr('Support via QRIS', 'Dukung via QRIS'), image: 'assets/qris.jpg'),
                 child: Text('📱  ${tr('Support via QRIS', 'Dukung via QRIS')}', style: const TextStyle(fontWeight: FontWeight.w600))),
+            const SizedBox(height: 8),
+            _btn(context,
+                onTap: () {
+                  final nav = Navigator.of(context);
+                  nav.pop();
+                  checkUpdate(nav.context, manual: true);
+                },
+                child: Text('🔄  ${tr('Check for updates', 'Cek pembaruan')}', style: const TextStyle(fontWeight: FontWeight.w600))),
             const SizedBox(height: 10),
             Text('© 2026 Sandy Mind · ${tr('Made in Palu', 'Dibuat di Palu')}', style: const TextStyle(color: muted, fontSize: 13)),
             const SizedBox(height: 8),

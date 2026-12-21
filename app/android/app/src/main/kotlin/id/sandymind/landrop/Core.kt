@@ -68,6 +68,7 @@ object Core {
             Log.w("port $HTTP_PORT bind failed: ${e.message}")
         }
         Discovery.start()
+        Updater.schedule()
         Mover.kick()
     }
 

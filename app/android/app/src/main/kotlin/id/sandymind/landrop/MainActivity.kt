@@ -21,6 +21,8 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private val main = Handler(Looper.getMainLooper())
     private var sink: EventChannel.EventSink? = null
+    /** Dibuka dari kartu "Pembaruan tersedia" di TV: langsung tawarkan. */
+    @Volatile private var wantUpdate = false
     private val listener: (String, JSONObject) -> Unit = { ev, data ->
         val s = JSONObject().put("event", ev).put("data", data).toString()
         main.post { sink?.success(s) }
@@ -32,6 +34,7 @@ class MainActivity : FlutterActivity() {
         if (Core.isTv) LanDropService.start(this)
         takeShare(intent)
         takePlay(intent)
+        if (intent?.getBooleanExtra("update", false) == true) wantUpdate = true
         Core.listeners.add(listener)
         EventChannel(engine.dartExecutor.binaryMessenger, "landrop/events").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(args: Any?, s: EventChannel.EventSink) { sink = s }
@@ -62,6 +65,18 @@ class MainActivity : FlutterActivity() {
                     "setKey" -> { Core.key = call.argument<String>("key")!!.trim(); Core.saveCfg(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "resetLink" -> { Core.phoneToken = Core.newId(); Core.saveCfg(); Phone.kickAll(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "saveAsset" -> result.success(saveAsset(call.argument<String>("asset")!!, call.argument<String>("name")!!))
+                    "checkUpdate" -> {
+                        val manual = call.argument<Boolean>("manual") == true
+                        Thread {
+                            val r = Updater.check()
+                            val v = r.optString("latest")
+                            val prompt = r.optBoolean("newer") && (manual || wantUpdate || Updater.shouldPrompt(v))
+                            if (prompt && !manual) Updater.markPrompted(v)
+                            wantUpdate = false
+                            runOnUiThread { result.success(r.put("prompt", prompt).toString()) }
+                        }.start()
+                    }
+                    "downloadUpdate" -> { Updater.download(this); result.success(true) }
                     "openUrl" -> result.success(try {
                         startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(call.argument<String>("url")!!))
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -145,6 +160,10 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         takeShare(intent)
         takePlay(intent)
+        if (intent.getBooleanExtra("update", false)) {
+            wantUpdate = true
+            Core.emit("update_prompt", org.json.JSONObject())
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -226,6 +245,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         Popup.uiVisible = true
         Popup.dismiss()
+        Updater.resume(this)
     }
 
     override fun onPause() {

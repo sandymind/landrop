@@ -95,6 +95,15 @@ object Popup {
             "", "", from, 120_000, askPid = pid)
     }
 
+    /** TV: versi baru tersedia. Saat LanDrop di layar, dialog Flutter yang menawarkan. */
+    fun update(v: String) {
+        if (uiVisible) { Core.emit("update_prompt", JSONObject().put("latest", v)); return }
+        show(Handlers.tr("Update available", "Pembaruan tersedia"), "LanDrop $v",
+            Handlers.tr("OK = Update   ·   BACK = Later", "OK = Perbarui   ·   BACK = Nanti"), UPDATE, "", "", 30_000)
+    }
+
+    private const val UPDATE = "__update"
+
     fun askDone(pid: String) {
         if (askPid == pid) { askPid = ""; main.post { if (card?.tag == "ask:$pid") dismiss() } }
     }
@@ -238,6 +247,10 @@ object Popup {
     }
 
     private fun act(ctx: Context, playId: String) {
+        if (playId == UPDATE) {
+            ctx.startActivity(Intent(ctx, MainActivity::class.java).putExtra("update", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
         if (playId.isNotEmpty() && open(ctx, playId) == "ok") return
         ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
