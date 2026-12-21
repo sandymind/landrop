@@ -128,18 +128,14 @@ object Handlers {
             path = File(old.getString("path"))
             Core.updateMsg(mid) { it.put("status", "receiving").put("size", total).remove("error") }
         } else {
-            val folder = try { saveFolder() } catch (e: IOException) {
+            val (folder, dest) = try { Mover.target(total) } catch (e: IOException) {
                 Log.w("receive from ${Core.label(pid)} refused: ${e.message}")
                 return req.fail(500, e.message ?: "storage")
             }
-            val free = folder.usableSpace
-            if (free in 1 until total) {
-                return req.fail(500, tr("Not enough space on TV storage", "Penyimpanan TV penuh") +
-                        " (${"%.1f".format(free / 1e9)} GB)")
-            }
             path = uniquePath(folder, name)
             Core.addMsg(JSONObject().put("id", mid).put("peer", pid).put("dir", "in").put("type", "file").put("name", path.name)
-                .put("size", total).put("mime", mime).put("ts", Core.now()).put("status", "receiving").put("path", path.absolutePath))
+                .put("size", total).put("mime", mime).put("ts", Core.now()).put("status", "receiving").put("path", path.absolutePath)
+                .apply { if (dest != null) put("dest", dest.absolutePath) })
         }
         val part = partOf(path)
         val md = if (verify) MessageDigest.getInstance("SHA-256") else null

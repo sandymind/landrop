@@ -36,7 +36,7 @@ object Phone {
         return cookie(req, "ldp").takeIf { validPid(it) }
     }
 
-    private fun publicMsg(m: JSONObject) = JSONObject(m.toString()).apply { remove("path"); remove("targets") }
+    private fun publicMsg(m: JSONObject) = JSONObject(m.toString()).apply { remove("path"); remove("targets"); remove("dest"); remove("move_error") }
 
     fun kickAll() = synchronized(subs) { subs.forEach { it.second.offer(": kick\n\n") } }
 
@@ -155,19 +155,15 @@ h2{margin:0 0 10px}p{color:#9aa1ab;max-width:320px;line-height:1.5}.l{font-size:
     private fun upload(req: Req, pid: String) {
         val name = Handlers.safeName(req.query["name"] ?: "file")
         val total = req.contentLength()
-        val folder = try { Handlers.saveFolder() } catch (e: IOException) {
+        val (folder, dest) = try { Mover.target(total) } catch (e: IOException) {
             Log.w("upload from phone ${Core.label(pid)} refused: ${e.message}")
             return req.fail(500, e.message ?: "storage")
-        }
-        val free = folder.usableSpace
-        if (free in 1 until total) {
-            return req.fail(500, Handlers.tr("Not enough space on TV storage", "Penyimpanan TV penuh") + " (${"%.1f".format(free / 1e9)} GB)")
         }
         val path = Handlers.uniquePath(folder, name)
         val mid = Core.newId()
         Core.addMsg(JSONObject().put("id", mid).put("peer", pid).put("dir", "in").put("type", "file").put("name", path.name)
             .put("size", total).put("mime", Handlers.mimeOf(path.name)).put("ts", Core.now()).put("status", "receiving")
-            .put("path", path.absolutePath))
+            .put("path", path.absolutePath).apply { if (dest != null) put("dest", dest.absolutePath) })
         val part = Handlers.partOf(path)
         try {
             FileOutputStream(part).use { f ->

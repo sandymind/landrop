@@ -59,6 +59,7 @@ String fmtTime(int ts) {
 class Store extends ChangeNotifier {
   Map<String, dynamic> s = {};
   final progress = <String, Map<String, dynamic>>{};
+  final moving = <String, Map<String, dynamic>>{};
   final _incoming = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get incoming => _incoming.stream;
   Timer? _t;
@@ -69,11 +70,12 @@ class Store extends ChangeNotifier {
       final e = jsonDecode(raw as String) as Map<String, dynamic>;
       final ev = e['event'] as String;
       final data = (e['data'] as Map).cast<String, dynamic>();
-      if (ev == 'progress') {
-        progress[data['id'] as String] = data;
+      if (ev == 'progress' || ev == 'moving') {
+        (ev == 'progress' ? progress : moving)[data['id'] as String] = data;
         notifyListeners();
         return;
       }
+      if (ev == 'msg' && data['dest'] == null) moving.remove(data['id']);
       if (ev == 'received' || ev == 'text') _incoming.add({'event': ev, ...data});
       if (ev == 'msg' && data['status'] != 'receiving') progress.remove(data['id']);
       _t?.cancel();
@@ -343,6 +345,18 @@ class _HomeState extends State<Home> {
       final speed = (p?['speed'] as num?) ?? 0;
       sub += ' · ${tr('receiving', 'menerima')} ${(done * 100 / (total == 0 ? 1 : total)).toStringAsFixed(0)}% · ${fmtSize(speed)}/s';
       trailing = SizedBox(width: 120, child: LinearProgressIndicator(value: total == 0 ? null : done / total));
+    } else if (status == 'received' && m['dest'] != null) {
+      final mv = store.moving[m['id']];
+      final err = m['move_error'];
+      if (err != null) {
+        sub += ' · $err';
+      } else if (mv == null) {
+        sub += ' · ${tr('waiting to move to flash drive', 'menunggu dipindah ke flashdisk')}';
+      } else {
+        final done = mv['done'] as num, total = (mv['total'] as num) == 0 ? 1 : mv['total'] as num;
+        sub += ' · ${tr('moving to flash drive', 'memindahkan ke flashdisk')} ${(done * 100 / total).toStringAsFixed(0)}%';
+        trailing = SizedBox(width: 120, child: LinearProgressIndicator(value: done / total, color: Colors.teal));
+      }
     } else if (status == 'failed') {
       sub += ' · ${tr('failed', 'gagal')}: ${m['error'] ?? ''}';
     }

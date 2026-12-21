@@ -67,6 +67,7 @@ object Core {
             Log.w("port $HTTP_PORT bind failed: ${e.message}")
         }
         Discovery.start()
+        Mover.kick()
     }
 
     fun newId(): String = UUID.randomUUID().toString().replace("-", "")
@@ -180,7 +181,8 @@ object Core {
     fun finishReceived(mid: String, pid: String, part: File, path: File) {
         if (!part.renameTo(path)) throw java.io.IOException("rename failed")
         setStatus(mid, "received")
-        MediaScannerConnection.scanFile(app, arrayOf(path.absolutePath), null, null)
+        if (findMsg(mid)?.has("dest") == true) Mover.kick() // singgah di memori TV, pindah ke flashdisk
+        else MediaScannerConnection.scanFile(app, arrayOf(path.absolutePath), null, null)
         Log.w("received ${path.name} (${path.length()} bytes) from ${label(pid)}")
         emit("received", JSONObject().put("id", mid).put("name", path.name).put("from", label(pid)))
     }
