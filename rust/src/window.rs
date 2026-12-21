@@ -67,9 +67,15 @@ pub fn maybe_open() {
 
 /// Notifikasi balon jika jendela LanDrop sedang tidak terlihat.
 pub fn notify_incoming(pid: &str, text: &str) {
+    let n = crate::guard::burst(pid);
     if tray::is_ok() && !visible() {
         let name = st().label(pid);
-        tray::balloon(&name, text);
+        match n {
+            // kiriman beruntun: satu balon ringkas, lalu diam sampai jeda
+            1 | 2 => tray::balloon(&name, text),
+            3 => tray::balloon(&name, &crate::i18n::t("burst", &[("n", "3+"), ("name", &name)])),
+            _ => {}
+        }
     }
 }
 

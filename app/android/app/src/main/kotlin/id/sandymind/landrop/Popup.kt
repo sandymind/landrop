@@ -45,32 +45,52 @@ object Popup {
         return m.startsWith("video/") || m.startsWith("image/") || m.startsWith("audio/")
     }
 
+    // kiriman beruntun dari pengirim yang sama digabung dalam satu kartu
+    private var burstPid = ""
+    private var burstCount = 0
+    private var burstAt = 0L
+
     /** Dipanggil dari Core.emit untuk "received" & "text". */
     fun onEvent(event: String, data: JSONObject) {
         if (!Core.isTv || uiVisible) return // LanDrop sedang di layar: Flutter yang menampilkan dialog
         val from = data.optString("from")
+        val id = data.optString("id")
+        val pid = data.optString("peer").ifEmpty { Core.findMsg(id)?.optString("peer").orEmpty() }
+        val now = System.currentTimeMillis()
+        val n = synchronized(this) {
+            if (pid == burstPid && now - burstAt < 60_000) burstCount++ else { burstPid = pid; burstCount = 1 }
+            burstAt = now
+            burstCount
+        }
+        if (n >= 3) {
+            // banjir: satu kartu ringkas + tombol Blokir
+            show(Handlers.tr("$n new items from $from", "$n kiriman baru dari $from"),
+                if (event == "received") data.optString("name") else data.optString("text"),
+                Handlers.tr("Many items in a row. Block this sender?", "Banyak kiriman beruntun. Blokir pengirim ini?"),
+                "", pid, from, 30_000)
+            return
+        }
         if (event == "received") {
-            val id = data.optString("id")
             val name = data.optString("name")
             val mime = Core.findMsg(id)?.optString("mime").orEmpty()
             val play = isPlayable(name, mime)
             show(Handlers.tr("New file from $from", "File baru dari $from"), name,
                 if (play) Handlers.tr("OK = Play   ·   BACK = Close", "OK = Putar   ·   BACK = Tutup")
                 else Handlers.tr("OK = Open LanDrop   ·   BACK = Close", "OK = Buka LanDrop   ·   BACK = Tutup"),
-                if (play) id else "", 20_000)
+                if (play) id else "", "", from, 20_000)
         } else if (event == "text") {
             show(Handlers.tr("Message from $from", "Pesan dari $from"), data.optString("text"),
-                Handlers.tr("OK = Open LanDrop   ·   BACK = Close", "OK = Buka LanDrop   ·   BACK = Tutup"), "", 20_000)
+                Handlers.tr("OK = Open LanDrop   ·   BACK = Close", "OK = Buka LanDrop   ·   BACK = Tutup"), "", "", from, 20_000)
         }
     }
 
-    private fun show(title: String, body: String, hint: String, playId: String, ms: Long) {
+    private fun show(title: String, body: String, hint: String, playId: String, blockPid: String, from: String, ms: Long) {
         val ctx = Core.app
         if (!canOverlay(ctx)) { notify(ctx, title, body, playId); return }
         main.post {
             try {
                 dismiss()
-                val v = build(ctx, title, body, hint, playId)
+                val v = build(ctx, title, body, hint, playId, blockPid, from)
                 val wm = ctx.getSystemService(WindowManager::class.java)
                 val lp = WindowManager.LayoutParams(
                     dp(ctx, 460), WindowManager.LayoutParams.WRAP_CONTENT,
@@ -84,7 +104,7 @@ object Popup {
                 }
                 wm.addView(v, lp)
                 card = v
-                v.requestFocus()
+                (v.findFocus() ?: v.findViewWithTag<View>("first") ?: v).requestFocus()
                 main.postDelayed(hide, ms)
             } catch (e: Exception) {
                 Log.w("popup failed: ${e.message}")
@@ -102,7 +122,7 @@ object Popup {
 
     private fun dp(ctx: Context, v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
 
-    private fun build(ctx: Context, title: String, body: String, hint: String, playId: String): View {
+    private fun build(ctx: Context, title: String, body: String, hint: String, playId: String, blockPid: String, from: String): View {
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -110,11 +130,9 @@ object Popup {
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#F01B1F26"))
                 cornerRadius = dp(ctx, 16).toFloat()
-                setStroke(dp(ctx, 2), Color.parseColor("#3DDC97"))
+                setStroke(dp(ctx, 2), Color.parseColor(if (blockPid.isEmpty()) "#3DDC97" else "#F5A623"))
             }
             elevation = dp(ctx, 8).toFloat()
-            isFocusable = true
-            isFocusableInTouchMode = true
         }
         root.addView(ImageView(ctx).apply {
             setImageResource(R.mipmap.ic_launcher)
@@ -130,15 +148,15 @@ object Popup {
         }
         col.addView(text(title, 15f, "#9AA4B2"))
         col.addView(text(body, 19f, "#FFFFFF", bold = true, lines = 3))
-        col.addView(text(hint, 13f, "#3DDC97").apply { setPadding(0, dp(ctx, 6), 0, 0) })
+        col.addView(text(hint, 13f, if (blockPid.isEmpty()) "#3DDC97" else "#F5C26B").apply { setPadding(0, dp(ctx, 6), 0, 0) })
         root.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.setOnKeyListener { _, code, ev ->
+
+        // tombol (kartu banjir) atau seluruh kartu sebagai satu tombol
+        val keys = View.OnKeyListener { _, code, ev ->
             when (code) {
                 KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE -> false
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if (ev.action == KeyEvent.ACTION_UP) { dismiss(); act(ctx, playId) }
-                    true
-                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> false // → onClick
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> blockPid.isEmpty().also { if (it && ev.action == KeyEvent.ACTION_UP) dismiss() }
                 else -> {
                     // BACK atau tombol lain: tutup kartu, tombol berikutnya kembali ke aplikasi yang ditonton
                     if (ev.action == KeyEvent.ACTION_UP) dismiss()
@@ -146,8 +164,52 @@ object Popup {
                 }
             }
         }
-        root.setOnClickListener { dismiss(); act(ctx, playId) }
-        return root
+        if (blockPid.isEmpty()) {
+            root.isFocusable = true
+            root.isFocusableInTouchMode = true
+            root.tag = "first"
+            root.setOnKeyListener(keys)
+            root.setOnClickListener { dismiss(); act(ctx, playId) }
+            return root
+        }
+        val wrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = root.background
+            elevation = root.elevation
+        }
+        root.background = null
+        root.elevation = 0f
+        wrap.addView(root)
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(dp(ctx, 18), 0, dp(ctx, 18), dp(ctx, 14))
+        }
+        fun button(label: String, color: String, onClick: () -> Unit) = TextView(ctx).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(ctx, 16), dp(ctx, 8), dp(ctx, 16), dp(ctx, 8))
+            isFocusable = true
+            isFocusableInTouchMode = true
+            val bg = GradientDrawable().apply { cornerRadius = dp(ctx, 20).toFloat(); setColor(Color.parseColor("#33FFFFFF")) }
+            background = bg
+            setOnFocusChangeListener { _, f -> bg.setColor(Color.parseColor(if (f) color else "#33FFFFFF")) }
+            setOnKeyListener(keys)
+            setOnClickListener { onClick() }
+        }
+        val open = button(Handlers.tr("Open LanDrop", "Buka LanDrop"), "#2E7D5B") { dismiss(); act(ctx, "") }.apply { tag = "first" }
+        val block = button(Handlers.tr("Block $from", "Blokir $from"), "#C0392B") {
+            Guard.block(blockPid)
+            synchronized(this) { burstCount = 0 }
+            show(Handlers.tr("Blocked", "Diblokir"), from,
+                Handlers.tr("Unblock in LanDrop › Settings", "Buka blokir di LanDrop › Pengaturan"), "", "", from, 4_000)
+        }
+        row.addView(open)
+        row.addView(block, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(ctx, 10) })
+        wrap.addView(row)
+        return wrap
     }
 
     private fun act(ctx: Context, playId: String) {

@@ -11,6 +11,7 @@ const events = EventChannel('landrop/events');
 
 final bool isId = Platform.localeName.startsWith('id') || Platform.localeName.startsWith('in');
 String tr(String en, String id) => isId ? id : en;
+
 /// 'tv' atau 'phone' (dari sisi Kotlin), untuk teks yang berbeda.
 String deviceKind = 'tv';
 
@@ -188,6 +189,7 @@ class _HomeState extends State<Home> {
 
   Future<void> deleteItem(Map m) async {
     final hasFile = m['type'] == 'file';
+    final canBlock = m['dir'] != 'out' && '${m['peer'] ?? ''}'.isNotEmpty;
     final r = await showDialog<String>(
       context: context,
       builder: (c) => AlertDialog(
@@ -197,8 +199,13 @@ class _HomeState extends State<Home> {
             : tr('Remove this message?', 'Hapus pesan ini?')),
         actions: [
           TextButton(autofocus: true, onPressed: () => Navigator.pop(c), child: Text(tr('Cancel', 'Batal'))),
+          if (canBlock)
+            TextButton(
+                style: TextButton.styleFrom(foregroundColor: Colors.red.shade300),
+                onPressed: () => Navigator.pop(c, 'block'),
+                child: Text(tr('Block sender', 'Blokir pengirim'))),
           if (hasFile) TextButton(onPressed: () => Navigator.pop(c, 'list'), child: Text(tr('List only', 'Dari daftar saja'))),
-          if (hasFile && m['dir'] != 'out') FilledButton(
+          if (!hasFile || m['dir'] != 'out') FilledButton(
               style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
               onPressed: () => Navigator.pop(c, 'file'),
               child: Text(hasFile ? tr('Delete file', 'Hapus file') : tr('Remove', 'Hapus'))),
@@ -206,6 +213,15 @@ class _HomeState extends State<Home> {
       ),
     );
     if (r == null) return;
+    if (r == 'block') {
+      await core.invokeMethod('block', {'id': m['peer']});
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(tr('${m['from']} is blocked. Unblock in Settings.', '${m['from']} diblokir. Buka blokir di Pengaturan.'))));
+      }
+      store.refresh();
+      return;
+    }
     await core.invokeMethod('delete', {'id': m['id'], 'file': r == 'file'});
   }
 
@@ -678,8 +694,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final name = TextEditingController(text: widget.store.s['name']);
-  late final key = TextEditingController(text: widget.store.s['key']);
 
   @override
   Widget build(BuildContext context) {
@@ -759,21 +773,10 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             _label(deviceKind == 'tv' ? tr('TV name (shown on laptops)', 'Nama TV (tampil di laptop)') : tr('Device name (shown on laptops)', 'Nama perangkat (tampil di laptop)')),
-            Row(children: [
-              Expanded(child: TextField(controller: name, style: const TextStyle(fontSize: 18))),
-              const SizedBox(width: 12),
-              FilledButton.tonal(
-                  onPressed: () => core.invokeMethod('setName', {'name': name.text}).then((_) => widget.store.refresh()),
-                  child: Text(tr('Save', 'Simpan'))),
-            ]),
+            _valueRow('${s['name']}', () => _edit(tr('Device name', 'Nama perangkat'), '${s['name']}', (v) => core.invokeMethod('setName', {'name': v}))),
             _label(tr('Pairing key (same as on the laptops; empty = none)', 'Pairing key (sama dengan di laptop; kosong = tanpa)')),
-            Row(children: [
-              Expanded(child: TextField(controller: key, style: const TextStyle(fontSize: 18))),
-              const SizedBox(width: 12),
-              FilledButton.tonal(
-                  onPressed: () => core.invokeMethod('setKey', {'key': key.text}).then((_) => widget.store.refresh()),
-                  child: Text(tr('Save', 'Simpan'))),
-            ]),
+            _valueRow('${s['key'] ?? ''}'.isEmpty ? tr('(none)', '(tanpa)') : '${s['key']}',
+                () => _edit(tr('Pairing key', 'Pairing key'), '${s['key'] ?? ''}', (v) => core.invokeMethod('setKey', {'key': v}))),
             _label(tr('Phones', 'HP')),
             Align(
               alignment: Alignment.centerLeft,
@@ -782,12 +785,59 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Text(tr('New QR code (disconnect phones)', 'QR code baru (putuskan HP)')),
               ),
             ),
+            _label(tr('Blocked devices', 'Perangkat diblokir')),
+            if (((s['blocked'] as List?) ?? []).isEmpty)
+              Text(
+                  tr('None. To block a sender, select something it sent and choose "Block sender".',
+                      'Belum ada. Untuk memblokir, pilih kiriman dari perangkat itu lalu "Blokir pengirim".'),
+                  style: const TextStyle(color: muted)),
+            for (final b in (s['blocked'] as List?) ?? [])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(children: [
+                  const Icon(Icons.block, color: Colors.redAccent, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text('${b['name']}', overflow: TextOverflow.ellipsis)),
+                  OutlinedButton(
+                    onPressed: () => core.invokeMethod('unblock', {'id': b['id']}).then((_) => widget.store.refresh()),
+                    child: Text(tr('Unblock', 'Buka blokir')),
+                  ),
+                ]),
+              ),
             const SizedBox(height: 28),
             Text('LanDrop ${s['version']} · ${s['host']} · © 2026 Sandy Mind', style: const TextStyle(color: muted)),
           ]),
         );
       },
     );
+  }
+
+  Widget _valueRow(String value, VoidCallback onEdit) => Row(children: [
+        Expanded(child: Text(value, style: const TextStyle(fontSize: 18), overflow: TextOverflow.ellipsis)),
+        const SizedBox(width: 12),
+        FilledButton.tonal(onPressed: onEdit, child: Text(tr('Change', 'Ubah'))),
+      ]);
+
+  /// Ubah teks lewat dialog: di TV keyboard layar hanya muncul di dialog, remote tidak terjebak di kolom.
+  Future<void> _edit(String title, String initial, Future Function(String) save) async {
+    final c = TextEditingController(text: initial);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 420,
+          child: TextField(controller: c, autofocus: true, style: const TextStyle(fontSize: 18), onSubmitted: (t) => Navigator.pop(d, t)),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: Text(tr('Cancel', 'Batal'))),
+          FilledButton(onPressed: () => Navigator.pop(d, c.text), child: Text(tr('Save', 'Simpan'))),
+        ],
+      ),
+    );
+    if (v == null) return;
+    await save(v.trim());
+    widget.store.refresh();
   }
 
   Widget _label(String t) => Padding(

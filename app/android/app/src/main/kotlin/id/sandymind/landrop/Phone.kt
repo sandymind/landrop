@@ -39,6 +39,7 @@ object Phone {
     private fun publicMsg(m: JSONObject) = JSONObject(m.toString()).apply { remove("path"); remove("targets"); remove("dest"); remove("move_error") }
 
     fun kickAll() = synchronized(subs) { subs.forEach { it.second.offer(": kick\n\n") } }
+    fun kick(pid: String) = synchronized(subs) { subs.filter { it.first == pid }.forEach { it.second.offer(": kick\n\n") } }
 
     fun onEvent(event: String, data: JSONObject) {
         if (event != "msg" && event != "progress" && event != "cleared") return
@@ -60,6 +61,7 @@ object Phone {
         }
         if (path == "/m/icon.ico") return req.sendBytes(200, "image/x-icon", icon(), "Cache-Control: max-age=3600\r\n")
         val pid = authed(req) ?: return req.sendJson(JSONObject().put("error", "relink"), 401)
+        if (Guard.isBlocked(pid) && path != "/m/api/state") return req.fail(403, Guard.blockedMsg)
         when {
             req.method == "GET" && path == "/m/api/state" -> {
                 val hist = JSONArray()
@@ -83,10 +85,11 @@ object Phone {
             req.method == "POST" && path == "/m/api/text" -> {
                 val text = req.json().optString("text")
                 if (text.isBlank()) return req.fail(400, "empty")
+                Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
                 Core.addMsg(JSONObject().put("id", Core.newId()).put("peer", pid).put("dir", "in").put("type", "text")
                     .put("text", text).put("ts", Core.now()).put("status", "received"))
                 req.sendJson(JSONObject().put("ok", true))
-                Core.emit("text", JSONObject().put("from", Core.label(pid)).put("text", text))
+                Core.emit("text", JSONObject().put("from", Core.label(pid)).put("peer", pid).put("text", text))
             }
             req.method == "POST" && path == "/m/api/upload" -> upload(req, pid)
             req.method == "GET" && path.startsWith("/m/api/file/") -> file(req, pid, path.substringAfterLast('/'))
@@ -129,6 +132,7 @@ h2{margin:0 0 10px}p{color:#9aa1ab;max-width:320px;line-height:1.5}.l{font-size:
             req.out.flush()
             while (true) {
                 val data = q.poll(15, TimeUnit.SECONDS) ?: ": ping\n\n"
+                if (Guard.isBlocked(pid)) return
                 if (Core.phoneToken != tok) {
                     req.out.write("event: relink\ndata: {}\n\n".toByteArray())
                     req.out.flush()
@@ -155,6 +159,7 @@ h2{margin:0 0 10px}p{color:#9aa1ab;max-width:320px;line-height:1.5}.l{font-size:
     private fun upload(req: Req, pid: String) {
         val name = Handlers.safeName(req.query["name"] ?: "file")
         val total = req.contentLength()
+        Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
         val (folder, dest) = try { Mover.target(total) } catch (e: IOException) {
             Log.w("upload from phone ${Core.label(pid)} refused: ${e.message}")
             return req.fail(500, e.message ?: "storage")

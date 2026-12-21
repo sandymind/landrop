@@ -77,6 +77,15 @@ fn public_msg(m: &Value) -> Value {
 }
 
 /// Setelah token diganti: bangunkan semua aliran HP agar langsung diputus.
+/// Putus aliran HP tertentu (diblokir).
+pub fn kick(pid: &str) {
+    for (p, tx) in SUBS.lock().unwrap().iter() {
+        if p == pid {
+            let _ = tx.send(": kick\n\n".into());
+        }
+    }
+}
+
 pub fn kick_all() {
     SUBS.lock().unwrap().retain(|(_, tx)| tx.send(": kick\n\n".into()).is_ok());
 }
@@ -112,6 +121,9 @@ pub fn handle(req: &mut Request) {
     let Some(pid) = authed(req) else {
         return req.send_json_code(401, &json!({"error": "relink"}));
     };
+    if crate::guard::is_blocked(&pid) && path != "/m/api/state" {
+        return req.fail(403, &crate::i18n::t0("blocked"));
+    }
     match (req.method.as_str(), path.as_str()) {
         ("GET", "/m/api/state") => {
             let c = st().cfg();
@@ -145,6 +157,9 @@ pub fn handle(req: &mut Request) {
             let text = req.json()["text"].as_str().unwrap_or("").to_string();
             if text.trim().is_empty() {
                 return req.fail(400, "empty");
+            }
+            if let Some((code, msg)) = crate::guard::admit(&pid) {
+                return req.fail(code, &msg);
             }
             st().add_msg(json!({"id": new_id(), "peer": pid, "dir": "in", "type": "text", "text": text,
                                 "ts": now_ms(), "status": "received"}));
@@ -240,6 +255,9 @@ fn events(req: &mut Request, pid: String) {
             Err(mpsc::RecvTimeoutError::Timeout) => ": ping\n\n".to_string(),
             Err(_) => return,
         };
+        if crate::guard::is_blocked(&pid) {
+            return;
+        }
         if token() != tok {
             // "Link baru" di laptop: putuskan HP ini
             let _ = req.writer.write_all(b"event: relink\ndata: {}\n\n");
@@ -256,6 +274,9 @@ fn upload(req: &mut Request, pid: String) {
     req.close = true;
     let name = transfer::safe_name(req.query.get("name").map(|s| s.as_str()).unwrap_or("file"));
     let total = req.content_length();
+    if let Some((code, msg)) = crate::guard::admit(&pid) {
+        return req.fail(code, &msg);
+    }
     let folder = PathBuf::from(st().cfg().save_dir);
     let _ = fs::create_dir_all(&folder);
     let path = transfer::unique_path(&folder, &name);

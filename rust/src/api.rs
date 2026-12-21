@@ -22,6 +22,9 @@ pub fn handle(req: &mut Request) {
         if req.header("X-LanDrop-Auth") != st().auth() {
             return req.fail(403, &t0("bad_key"));
         }
+        if crate::guard::is_blocked(req.header("X-From")) {
+            return req.fail(403, &t0("blocked"));
+        }
         return match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/peer/hello") => {
                 let c = st().cfg();
@@ -84,6 +87,7 @@ fn get(req: &mut Request) {
         "/api/state" => {
             let show_about = !st().about_shown.swap(true, std::sync::atomic::Ordering::SeqCst);
             req.send_json(json!({"me": st().me(), "peers": st().public_peers(), "known": st().known(), "aliases": st().lock().cfg.aliases.clone(), "phones": crate::phone::online(),
+                                 "blocked": st().lock().cfg.blocked.clone(),
                                  "history": st().history_tail(3000), "settings": st().settings(),
                                  "show_about": show_about, "native": window::is_native()}))
         }
@@ -176,6 +180,14 @@ fn post(req: &mut Request) {
             st().lock().cfg.phone_token = crate::phone::new_token();
             st().save_cfg();
             crate::phone::kick_all();
+            req.send_json(json!({"ok": true}))
+        }
+        "/api/block" | "/api/unblock" => {
+            let id = req.json()["id"].as_str().unwrap_or("").to_string();
+            if id.is_empty() {
+                return req.fail(400, "id");
+            }
+            if path == "/api/block" { crate::guard::block(&id) } else { crate::guard::unblock(&id) }
             req.send_json(json!({"ok": true}))
         }
         "/api/alias" => {

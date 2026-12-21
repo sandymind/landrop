@@ -30,6 +30,8 @@ pub struct Config {
     pub aliases: BTreeMap<String, String>,
     /// Token untuk HP lewat browser (isi QR code). Diganti = semua HP terputus.
     pub phone_token: String,
+    /// Perangkat yang diblokir (id -> nama saat diblokir): kirimannya ditolak.
+    pub blocked: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>, // field lain dari versi lain tetap disimpan
 }
@@ -48,6 +50,7 @@ impl Default for Config {
             known: BTreeMap::new(),
             aliases: BTreeMap::new(),
             phone_token: String::new(),
+            blocked: BTreeMap::new(),
             extra: Map::new(),
         }
     }
@@ -326,7 +329,7 @@ impl State {
 
     pub fn peers_event(&self) -> Value {
         json!({"peers": self.public_peers(), "known": self.known(), "aliases": self.lock().cfg.aliases,
-               "phones": crate::phone::online()})
+               "phones": crate::phone::online(), "blocked": self.lock().cfg.blocked.clone()})
     }
 
     /// Nama yang ditampilkan: alias lokal, lalu nama yang dikirim perangkat itu.
@@ -364,6 +367,9 @@ impl State {
     }
 
     pub fn touch_peer(&self, id: &str, name: &str, host: &str, ip: &str, port: u16, manual: bool, enc: Option<bool>) -> bool {
+        if crate::guard::is_blocked(id) {
+            return false;
+        }
         let (changed, save) = {
             let mut g = self.lock();
             let old = g.peers.get(id).cloned();

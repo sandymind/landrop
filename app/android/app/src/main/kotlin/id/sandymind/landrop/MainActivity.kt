@@ -42,6 +42,8 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "state" -> result.success(Core.stateJson().put("all_files", hasAllFiles()).put("overlay", Popup.canOverlay(this)).toString())
                     "requestOverlay" -> result.success(requestOverlay())
+                    "block" -> { Guard.block(call.argument<String>("id")!!); result.success(true) }
+                    "unblock" -> { Guard.unblock(call.argument<String>("id")!!); result.success(true) }
                     "volumes" -> result.success(volumes().toString())
                     "dirs" -> result.success(dirs(call.argument<String>("path")!!).toString())
                     "mkdir" -> {

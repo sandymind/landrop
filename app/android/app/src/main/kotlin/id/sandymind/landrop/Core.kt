@@ -109,6 +109,7 @@ object Core {
         saveDir = c.optString("save_dir").ifEmpty { defaultSaveDir() }
         phoneToken = c.optString("phone_token").ifEmpty { newId() }
         c.optJSONObject("known")?.let { k -> k.keys().forEach { known[it] = k.getString(it) } }
+        Guard.load(c)
         try {
             val h = JSONArray(histFile().readText())
             for (i in 0 until h.length()) {
@@ -124,7 +125,7 @@ object Core {
     fun saveCfg() {
         val c = synchronized(lock) {
             JSONObject().put("id", id).put("name", name).put("key", key).put("save_dir", saveDir)
-                .put("phone_token", phoneToken).put("known", JSONObject(known as Map<*, *>))
+                .put("phone_token", phoneToken).put("known", JSONObject(known as Map<*, *>)).put("blocked", Guard.json())
         }
         writeAtomic(cfgFile(), c.toString(1))
     }
@@ -200,7 +201,12 @@ object Core {
     // ------------------------------------------------------------ perangkat
     fun label(pid: String): String = synchronized(lock) { peers[pid]?.name ?: known[pid] ?: if (Phone.isPhone(pid)) "HP" else pid.take(8) }
 
+    fun forgetPeer(pid: String) {
+        synchronized(lock) { peers.remove(pid) }
+    }
+
     fun touchPeer(pid: String, name: String, host: String, ip: String, port: Int, enc: Boolean?, kind: String? = null) {
+        if (Guard.isBlocked(pid)) return
         var isNew = false
         synchronized(lock) {
             val p = peers[pid]
@@ -272,6 +278,6 @@ object Core {
             .put("version", version).put("kind", kind).put("name", name).put("host", hostLabel()).put("key", key)
             .put("save_dir", saveDir).put("dir_status", saveDirStatus())
             .put("ips", JSONArray(ips)).put("link", if (ips.isEmpty()) "" else linkUrl(ips[0]))
-            .put("history", files).put("peers", ps).put("phones", JSONArray(Phone.online()))
+            .put("history", files).put("peers", ps).put("phones", JSONArray(Phone.online())).put("blocked", Guard.list())
     }
 }

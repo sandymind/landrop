@@ -15,6 +15,7 @@ object Handlers {
     fun handle(req: Req) {
         if (req.path.startsWith("/peer/")) {
             if (req.header("X-LanDrop-Auth") != Core.auth()) return req.fail(403, tr("Different pairing key", "Pairing key berbeda"))
+            if (Guard.isBlocked(req.header("X-From"))) return req.fail(403, Guard.blockedMsg)
             return when (req.method to req.path) {
                 "GET" to "/peer/hello" -> req.sendJson(JSONObject().put("id", Core.id).put("name", Core.name)
                     .put("host", Core.hostLabel()).put("version", Core.version).put("enc", 1).put("kind", Core.kind))
@@ -83,10 +84,11 @@ object Handlers {
         val pid = sender(req)
         val text = b.optString("text")
         val id = b.optString("id").ifEmpty { Core.newId() }
+        Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
         Core.addMsg(JSONObject().put("id", id).put("peer", pid).put("dir", "in").put("type", "text").put("text", text)
             .put("ts", Core.now()).put("status", "received"))
         req.sendJson(JSONObject().put("ok", true))
-        Core.emit("text", JSONObject().put("from", Core.label(pid)).put("text", text))
+        Core.emit("text", JSONObject().put("from", Core.label(pid)).put("peer", pid).put("text", text))
     }
 
     private fun hashPrefix(f: File, len: Long, md: MessageDigest) {
@@ -128,6 +130,7 @@ object Handlers {
             path = File(old.getString("path"))
             Core.updateMsg(mid) { it.put("status", "receiving").put("size", total).remove("error") }
         } else {
+            Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
             val (folder, dest) = try { Mover.target(total) } catch (e: IOException) {
                 Log.w("receive from ${Core.label(pid)} refused: ${e.message}")
                 return req.fail(500, e.message ?: "storage")

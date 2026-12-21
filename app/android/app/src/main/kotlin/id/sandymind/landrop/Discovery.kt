@@ -68,7 +68,7 @@ object Discovery {
                     try { sock.receive(dp) } catch (_: SocketTimeoutException) { continue }
                     val d = try { JSONObject(String(dp.data, 0, dp.length)) } catch (_: Exception) { continue }
                     val id = d.optString("id")
-                    if (d.optString("app") != "landrop" || id.isEmpty() || id == Core.id || d.optString("kt") != Core.keyTag()) continue
+                    if (d.optString("app") != "landrop" || id.isEmpty() || id == Core.id || d.optString("kt") != Core.keyTag() || Guard.isBlocked(id)) continue
                     val isNew = Core.peerList().none { it.id == id }
                     Core.touchPeer(id, d.optString("name", "?").take(60), d.optString("host").take(60),
                         dp.address.hostAddress ?: continue, d.optInt("port", Core.HTTP_PORT), d.optInt("enc") == 1,

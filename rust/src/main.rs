@@ -4,6 +4,7 @@
 
 mod api;
 mod discovery;
+mod guard;
 mod hash;
 mod i18n;
 mod install;

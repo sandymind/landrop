@@ -427,6 +427,9 @@ fn sender(req: &Request) -> String {
 pub fn peer_text(req: &mut Request) {
     let b = req.json();
     let pid = sender(req);
+    if let Some((code, msg)) = crate::guard::admit(&pid) {
+        return req.fail(code, &msg);
+    }
     let text = b["text"].as_str().unwrap_or("").to_string();
     let id = b["id"].as_str().map(String::from).unwrap_or_else(new_id);
     st().add_msg(json!({"id": id, "peer": pid, "dir": "in", "type": "text", "text": text, "ts": now_ms(),
@@ -481,6 +484,9 @@ pub fn peer_file(req: &mut Request) {
             m.insert("size".into(), json!(total));
         });
     } else {
+        if let Some((code, msg)) = crate::guard::admit(&pid) {
+            return req.fail(code, &msg);
+        }
         let folder = PathBuf::from(st().cfg().save_dir);
         let _ = fs::create_dir_all(&folder);
         path = unique_path(&folder, &name);
