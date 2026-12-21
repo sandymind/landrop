@@ -941,7 +941,25 @@ class AboutBox extends StatelessWidget {
           ),
         ])),
         actionsAlignment: MainAxisAlignment.center,
-        actions: [FilledButton.tonal(autofocus: true, onPressed: () => Navigator.pop(c), child: Text(tr('Close', 'Tutup')))],
+        actionsOverflowAlignment: OverflowBarAlignment.center,
+        actions: [
+          if (image != null && deviceKind != 'tv')
+            FilledButton.icon(
+              icon: const Icon(Icons.download_rounded),
+              label: Text(tr('Save image', 'Simpan gambar')),
+              onPressed: () async {
+                final ok = await core.invokeMethod<bool>('saveAsset', {'asset': image, 'name': 'QRIS-Sandy-Mind.jpg'}).catchError((_) => false);
+                if (!c.mounted) return;
+                ScaffoldMessenger.of(c).showSnackBar(SnackBar(
+                    persist: false,
+                    content: Text(ok == true
+                        ? tr('Saved to Gallery (Pictures/Sandy Mind). Open it from your e-wallet app\'s QR scanner.',
+                            'Tersimpan di Galeri (Pictures/Sandy Mind). Buka dari menu scan QR di aplikasi e-wallet.')
+                        : tr('Could not save the image.', 'Gagal menyimpan gambar.'))));
+              },
+            ),
+          FilledButton.tonal(autofocus: true, onPressed: () => Navigator.pop(c), child: Text(tr('Close', 'Tutup'))),
+        ],
       ),
     );
   }

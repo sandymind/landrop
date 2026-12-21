@@ -61,6 +61,7 @@ class MainActivity : FlutterActivity() {
                     "setName" -> { Core.name = call.argument<String>("name")!!.trim().take(60).ifEmpty { Core.name }; Core.saveCfg(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "setKey" -> { Core.key = call.argument<String>("key")!!.trim(); Core.saveCfg(); Core.emit("cfg", JSONObject()); result.success(true) }
                     "resetLink" -> { Core.phoneToken = Core.newId(); Core.saveCfg(); Phone.kickAll(); Core.emit("cfg", JSONObject()); result.success(true) }
+                    "saveAsset" -> result.success(saveAsset(call.argument<String>("asset")!!, call.argument<String>("name")!!))
                     "openUrl" -> result.success(try {
                         startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(call.argument<String>("url")!!))
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -237,5 +238,32 @@ class MainActivity : FlutterActivity() {
         val id = intent?.getStringExtra("play")?.takeIf { it.isNotEmpty() } ?: return
         intent.removeExtra("play")
         Popup.open(this, id)
+    }
+
+    /** Simpan gambar aset Flutter (mis. QRIS) ke galeri: Pictures/Sandy Mind. */
+    private fun saveAsset(asset: String, name: String): Boolean = try {
+        val key = io.flutter.FlutterInjector.instance().flutterLoader().getLookupKeyForAsset(asset)
+        val bytes = assets.open(key).use { it.readBytes() }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val v = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Sandy Mind")
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+            contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "Sandy Mind")
+            dir.mkdirs()
+            val f = java.io.File(dir, name)
+            f.writeBytes(bytes)
+            android.media.MediaScannerConnection.scanFile(this, arrayOf(f.path), null, null)
+        }
+        Log.w("saved $asset to Pictures/Sandy Mind/$name")
+        true
+    } catch (e: Exception) {
+        Log.w("save $asset failed: ${e.message}")
+        false
     }
 }
