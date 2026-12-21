@@ -17,7 +17,7 @@ object Discovery {
     private fun packet(reply: Boolean): ByteArray = JSONObject()
         .put("app", "landrop").put("v", 1).put("id", Core.id).put("name", Core.name).put("host", Core.hostLabel())
         .put("port", Core.HTTP_PORT).put("enc", 1).put("kt", Core.keyTag()).put("reply", reply)
-        .put("kind", "tv").toString().toByteArray()
+        .put("kind", Core.kind).toString().toByteArray()
 
     private fun targets(): List<InetAddress> {
         val out = arrayListOf<InetAddress>(InetAddress.getByName("255.255.255.255"))
@@ -71,7 +71,8 @@ object Discovery {
                     if (d.optString("app") != "landrop" || id.isEmpty() || id == Core.id || d.optString("kt") != Core.keyTag()) continue
                     val isNew = Core.peerList().none { it.id == id }
                     Core.touchPeer(id, d.optString("name", "?").take(60), d.optString("host").take(60),
-                        dp.address.hostAddress ?: continue, d.optInt("port", Core.HTTP_PORT), d.optInt("enc") == 1)
+                        dp.address.hostAddress ?: continue, d.optInt("port", Core.HTTP_PORT), d.optInt("enc") == 1,
+                        d.optString("kind").ifEmpty { "laptop" })
                     if (isNew && !d.optBoolean("reply")) {
                         val p = packet(true)
                         sock.send(DatagramPacket(p, p.size, dp.address, Core.UDP_PORT))

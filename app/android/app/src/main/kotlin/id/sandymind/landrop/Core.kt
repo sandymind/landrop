@@ -30,7 +30,7 @@ object Log {
     }
 }
 
-data class Peer(val id: String, var name: String, var host: String, var ip: String, var port: Int, var enc: Boolean, var seen: Long)
+data class Peer(val id: String, var name: String, var host: String, var ip: String, var port: Int, var enc: Boolean, var seen: Long, var kind: String = "laptop")
 
 /** Status aplikasi: pengaturan, riwayat pesan/file, perangkat lain. Dipakai server & UI. */
 object Core {
@@ -38,6 +38,7 @@ object Core {
     const val UDP_PORT = 47800
     var version = "1.0.0"
     lateinit var app: Context
+    fun hasApp() = ::app.isInitialized
     private val lock = Any()
 
     var id = ""
@@ -79,15 +80,23 @@ object Core {
         return if (m.startsWith(Build.MANUFACTURER, true)) m else "${Build.MANUFACTURER} $m"
     }
 
-    /** Nama default: nama TV di pengaturan Android (mis. "Living Room") diawali "TV". */
+    /** TV (Android TV / Google TV) atau HP? Menentukan tampilan, folder default & layanan latar. */
+    val isTv: Boolean by lazy {
+        val ui = app.getSystemService(android.app.UiModeManager::class.java)
+        ui?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+            app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+    }
+    val kind get() = if (isTv) "tv" else "phone"
+
+    /** Nama default: nama perangkat di pengaturan Android (TV: "Living Room" → "TV Living Room"). */
     private fun defaultName(): String {
         val dn = try { Settings.Global.getString(app.contentResolver, "device_name") } catch (_: Exception) { null }
         val n = dn?.trim().orEmpty().ifEmpty { return hostLabel() }
-        return if (n.contains("TV", true)) n else "TV $n"
+        return if (!isTv || n.contains("TV", true)) n else "TV $n"
     }
 
     fun defaultSaveDir(): String = File(android.os.Environment.getExternalStoragePublicDirectory(
-        android.os.Environment.DIRECTORY_MOVIES), "LanDrop").absolutePath
+        if (isTv) android.os.Environment.DIRECTORY_MOVIES else android.os.Environment.DIRECTORY_DOWNLOADS), "LanDrop").absolutePath
 
     private fun cfgFile() = File(app.filesDir, "config.json")
     private fun histFile() = File(app.filesDir, "history.json")
@@ -190,15 +199,16 @@ object Core {
     // ------------------------------------------------------------ perangkat
     fun label(pid: String): String = synchronized(lock) { peers[pid]?.name ?: known[pid] ?: if (Phone.isPhone(pid)) "HP" else pid.take(8) }
 
-    fun touchPeer(pid: String, name: String, host: String, ip: String, port: Int, enc: Boolean?) {
+    fun touchPeer(pid: String, name: String, host: String, ip: String, port: Int, enc: Boolean?, kind: String? = null) {
         var isNew = false
         synchronized(lock) {
             val p = peers[pid]
             if (p == null) {
                 isNew = true
-                peers[pid] = Peer(pid, name, host, ip, port, enc ?: false, now())
+                peers[pid] = Peer(pid, name, host, ip, port, enc ?: false, now(), kind ?: "laptop")
             } else {
                 p.name = name; p.host = host; p.ip = ip; p.port = port; p.seen = now()
+                if (kind != null) p.kind = kind
                 if (enc == true) p.enc = true
             }
             if (name.isNotEmpty() && known[pid] != name) known[pid] = name
@@ -256,9 +266,9 @@ object Core {
             files.put(m)
         }
         val ps = JSONArray()
-        for (p in peerList()) ps.put(JSONObject().put("id", p.id).put("name", p.name).put("host", p.host).put("ip", p.ip))
+        for (p in peerList()) ps.put(JSONObject().put("id", p.id).put("name", p.name).put("host", p.host).put("ip", p.ip).put("kind", p.kind))
         return JSONObject()
-            .put("version", version).put("name", name).put("host", hostLabel()).put("key", key)
+            .put("version", version).put("kind", kind).put("name", name).put("host", hostLabel()).put("key", key)
             .put("save_dir", saveDir).put("dir_status", saveDirStatus())
             .put("ips", JSONArray(ips)).put("link", if (ips.isEmpty()) "" else linkUrl(ips[0]))
             .put("history", files).put("peers", ps).put("phones", JSONArray(Phone.online()))

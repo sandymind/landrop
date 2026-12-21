@@ -121,9 +121,21 @@ object Secure {
         val spub = X25519.publicFromPrivate(priv)
         out.write(MAGIC + spub)
         out.flush()
-        val shared = X25519.computeSharedSecret(priv, cpub)
+        val (c2s, s2c) = keys(pairingKey, priv, cpub, spub)
+        return SecureIn(raw, Half(c2s)) to SecureOut(out, Half(s2c))
+    }
+
+    private fun keys(pairingKey: String, priv: ByteArray, theirsOrC: ByteArray, spub: ByteArray, mineIsClient: Boolean = false): Pair<ByteArray, ByteArray> {
+        val cpub = theirsOrC
+        val shared = X25519.computeSharedSecret(priv, if (mineIsClient) spub else cpub)
         val prk = hmac(sha256("landrop-enc:$pairingKey".toByteArray()), shared)
         fun key(dir: String) = hmac(prk, "landrop v1 ".toByteArray() + dir.toByteArray() + cpub + spub + byteArrayOf(1))
-        return SecureIn(raw, Half(key("c2s"))) to SecureOut(out, Half(key("s2c")))
+        return key("c2s") to key("s2c")
+    }
+
+    /** Sisi pengirim setelah tukar kunci publik: kirim pakai c2s, terima pakai s2c. */
+    fun clientStreams(raw: InputStream, out: OutputStream, pairingKey: String, priv: ByteArray, cpub: ByteArray, spub: ByteArray): Pair<InputStream, OutputStream> {
+        val (c2s, s2c) = keys(pairingKey, priv, cpub, spub, mineIsClient = true)
+        return SecureIn(raw, Half(s2c)) to SecureOut(out, Half(c2s))
     }
 }

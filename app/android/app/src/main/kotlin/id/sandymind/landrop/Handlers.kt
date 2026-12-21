@@ -17,7 +17,7 @@ object Handlers {
             if (req.header("X-LanDrop-Auth") != Core.auth()) return req.fail(403, tr("Different pairing key", "Pairing key berbeda"))
             return when (req.method to req.path) {
                 "GET" to "/peer/hello" -> req.sendJson(JSONObject().put("id", Core.id).put("name", Core.name)
-                    .put("host", Core.hostLabel()).put("version", Core.version).put("enc", 1).put("kind", "tv"))
+                    .put("host", Core.hostLabel()).put("version", Core.version).put("enc", 1).put("kind", Core.kind))
                 "GET" to "/peer/file-offset" -> fileOffset(req)
                 "POST" to "/peer/text" -> text(req)
                 "POST" to "/peer/file" -> file(req)

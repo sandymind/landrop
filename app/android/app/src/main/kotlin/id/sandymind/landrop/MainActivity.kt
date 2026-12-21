@@ -28,8 +28,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
-        LanDropService.start(this)
         Core.start(this)
+        if (Core.isTv) LanDropService.start(this)
+        takeShare(intent)
         Core.listeners.add(listener)
         EventChannel(engine.dartExecutor.binaryMessenger, "landrop/events").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(args: Any?, s: EventChannel.EventSink) { sink = s }
@@ -58,12 +59,86 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "requestAllFiles" -> result.success(requestAllFiles())
+                    "send" -> {
+                        val uris = call.argument<List<String>>("uris")!!.map { Uri.parse(it) }
+                        Sender.sendFiles(call.argument<String>("peer")!!, uris)
+                        result.success(true)
+                    }
+                    "sendText" -> { Sender.sendText(call.argument<String>("peer")!!, call.argument<String>("text")!!); result.success(true) }
+                    "pick" -> {
+                        pickResult?.success(null)
+                        pickResult = result
+                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        try { startActivityForResult(i, PICK) } catch (e: Exception) {
+                            try { startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK) } catch (e2: Exception) { pickResult = null; result.success(null) }
+                        }
+                    }
+                    "shared" -> { result.success(shared?.toString()); shared = null }
+                    "kind" -> result.success(Core.kind)
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
                 result.error("err", e.message, null)
             }
         }
+    }
+
+    private var pickResult: MethodChannel.Result? = null
+    private var shared: JSONArray? = null
+    private val PICK = 41
+
+    /** File yang dibagikan dari Galeri/aplikasi lain (Share → LanDrop). */
+    private fun takeShare(intent: Intent?) {
+        if (intent == null) return
+        val uris = ArrayList<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                (intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
+                if (uris.isEmpty()) intent.getStringExtra(Intent.EXTRA_TEXT)?.let { t ->
+                    shared = JSONArray().put(JSONObject().put("text", t))
+                    main.post { sink?.success(JSONObject().put("event", "share").put("data", JSONObject()).toString()) }
+                    return
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            }
+            else -> return
+        }
+        if (uris.isEmpty()) return
+        shared = describe(uris)
+        intent.action = null
+        main.post { sink?.success(JSONObject().put("event", "share").put("data", JSONObject()).toString()) }
+    }
+
+    private fun describe(uris: List<Uri>): JSONArray {
+        val a = JSONArray()
+        for (u in uris) {
+            val it = Sender.describe(u)
+            a.put(JSONObject().put("uri", u.toString()).put("name", it.name).put("size", it.size).put("mime", it.mime))
+        }
+        return a
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeShare(intent)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK) return
+        val r = pickResult ?: return
+        pickResult = null
+        val uris = ArrayList<Uri>()
+        data?.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
+        if (uris.isEmpty()) data?.data?.let { uris.add(it) }
+        r.success(if (resultCode == RESULT_OK && uris.isNotEmpty()) describe(uris).toString() else null)
     }
 
     override fun onDestroy() {

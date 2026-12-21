@@ -23,19 +23,39 @@ class LanDropService : Service() {
         }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "run") else Notification.Builder(this)
+        Core.start(this)
+        val text = if (Core.isTv) Handlers.tr("Ready to receive files", "Siap menerima file")
+            else Handlers.tr("Sending files…", "Mengirim file…")
         val n = b.setSmallIcon(R.mipmap.ic_launcher).setContentTitle("LanDrop")
-            .setContentText(Handlers.tr("Ready to receive files", "Siap menerima file")).setContentIntent(open).setOngoing(true).build()
+            .setContentText(text).setContentIntent(open).setOngoing(true).build()
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(1, n)
         } catch (e: Exception) {
             Log.w("startForeground failed: ${e.message}")
         }
-        Core.start(this)
-        return START_STICKY
+        instance = this
+        // HP: layanan hanya selama ada kiriman berjalan (hemat baterai, tanpa notifikasi permanen)
+        if (!Core.isTv && Busy.n == 0) stopSelf()
+        return if (Core.isTv) START_STICKY else START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        instance = null
+        super.onDestroy()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf() // Android 15+: batas waktu dataSync
     }
 
     companion object {
+        @Volatile private var instance: LanDropService? = null
+
+        fun maybeStop() {
+            if (!Core.isTv && Busy.n == 0) instance?.stopSelf()
+        }
+
         fun start(ctx: Context) {
             val i = Intent(ctx, LanDropService::class.java)
             try {
@@ -49,6 +69,8 @@ class LanDropService : Service() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        Core.app = ctx.applicationContext
+        if (!Core.isTv) return // di HP LanDrop tidak jalan sendiri setelah restart
         LanDropService.start(ctx)
     }
 }

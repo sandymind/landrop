@@ -65,7 +65,7 @@ object Phone {
                 val hist = JSONArray()
                 Core.historyFor(pid, 500).forEach { hist.put(publicMsg(it)) }
                 req.sendJson(JSONObject()
-                    .put("me", JSONObject().put("name", Core.name).put("host", Core.hostLabel()).put("kind", "tv"))
+                    .put("me", JSONObject().put("name", Core.name).put("host", Core.hostLabel()).put("kind", Core.kind))
                     .put("phone", JSONObject().put("id", pid).put("name", Core.label(pid)))
                     .put("lang", if (Handlers.tr("en", "id") == "id") "id" else "en")
                     .put("history", hist))

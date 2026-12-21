@@ -11,6 +11,8 @@ const events = EventChannel('landrop/events');
 
 final bool isId = Platform.localeName.startsWith('id') || Platform.localeName.startsWith('in');
 String tr(String en, String id) => isId ? id : en;
+/// 'tv' atau 'phone' (dari sisi Kotlin), untuk teks yang berbeda.
+String deviceKind = 'tv';
 
 const bg = Color(0xFF15181D);
 const panel = Color(0xFF1D2128);
@@ -76,7 +78,7 @@ class Store extends ChangeNotifier {
         return;
       }
       if (ev == 'msg' && data['dest'] == null) moving.remove(data['id']);
-      if (ev == 'received' || ev == 'text') _incoming.add({'event': ev, ...data});
+      if (ev == 'received' || ev == 'text' || ev == 'share') _incoming.add({'event': ev, ...data});
       if (ev == 'msg' && data['status'] != 'receiving') progress.remove(data['id']);
       _t?.cancel();
       _t = Timer(const Duration(milliseconds: 150), refresh);
@@ -88,10 +90,12 @@ class Store extends ChangeNotifier {
   Future<void> refresh() async {
     final r = await core.invokeMethod<String>('state');
     s = jsonDecode(r!) as Map<String, dynamic>;
+    deviceKind = s['kind'] as String? ?? 'tv';
     notifyListeners();
   }
 
   List get history => (s['history'] as List?) ?? [];
+  bool get isPhone => s['kind'] == 'phone';
 }
 
 class Home extends StatefulWidget {
@@ -118,7 +122,10 @@ class _HomeState extends State<Home> {
     if (_aboutShown || store.s.isEmpty) return;
     _aboutShown = true;
     store.removeListener(_firstAbout);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      // dibuka dari Share → LanDrop: langsung pilih tujuan, tanpa popup Tentang
+      if (await _handleShare()) return;
       if (mounted) showAbout(context, '${store.s['version']}');
     });
   }
@@ -133,6 +140,10 @@ class _HomeState extends State<Home> {
 
   void _onIncoming(Map<String, dynamic> e) async {
     if (!mounted) return;
+    if (e['event'] == 'share') {
+      _handleShare();
+      return;
+    }
     if (e['event'] == 'text') {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         duration: const Duration(seconds: 10),
@@ -156,7 +167,8 @@ class _HomeState extends State<Home> {
         content: Text(name, style: const TextStyle(fontSize: 18)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('Later', 'Nanti'))),
-          FilledButton(autofocus: true, onPressed: () => Navigator.pop(c, true), child: Text(tr('Play now', 'Putar sekarang'))),
+          FilledButton(autofocus: true, onPressed: () => Navigator.pop(c, true),
+              child: Text(store.isPhone ? tr('Open', 'Buka') : tr('Play now', 'Putar sekarang'))),
         ],
       ),
     );
@@ -181,12 +193,12 @@ class _HomeState extends State<Home> {
       builder: (c) => AlertDialog(
         title: Text(m['name'] ?? m['text'] ?? ''),
         content: Text(hasFile
-            ? tr('Delete the file from TV storage, or only remove it from this list?', 'Hapus file dari penyimpanan TV, atau hanya dari daftar ini?')
+            ? tr('Delete the file from this device, or only remove it from this list?', 'Hapus file dari perangkat ini, atau hanya dari daftar ini?')
             : tr('Remove this message?', 'Hapus pesan ini?')),
         actions: [
           TextButton(autofocus: true, onPressed: () => Navigator.pop(c), child: Text(tr('Cancel', 'Batal'))),
           if (hasFile) TextButton(onPressed: () => Navigator.pop(c, 'list'), child: Text(tr('List only', 'Dari daftar saja'))),
-          FilledButton(
+          if (hasFile && m['dir'] != 'out') FilledButton(
               style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
               onPressed: () => Navigator.pop(c, 'file'),
               child: Text(hasFile ? tr('Delete file', 'Hapus file') : tr('Remove', 'Hapus'))),
@@ -205,6 +217,7 @@ class _HomeState extends State<Home> {
         builder: (context, _) {
           final s = store.s;
           if (s.isEmpty) return const Center(child: CircularProgressIndicator());
+          if (store.isPhone) return _phone(s);
           return Row(children: [
             SizedBox(width: 360, child: _side(s)),
             Expanded(child: _files(s)),
@@ -292,7 +305,7 @@ class _HomeState extends State<Home> {
 
   Widget _folderBanner(Map<String, dynamic> s) {
     final st = s['dir_status'];
-    final allFiles = s['all_files'] == true;
+    final allFiles = s['all_files'] == true || store.isPhone;
     final ok = st == 'ok' && allFiles;
     final dir = s['save_dir'] as String? ?? '';
     final text = !allFiles
@@ -312,7 +325,7 @@ class _HomeState extends State<Home> {
         borderRadius: BorderRadius.circular(10),
       ),
       child: Row(children: [
-        Icon(ok ? Icons.usb : Icons.warning_amber, color: ok ? muted : Colors.orange, size: 20),
+        Icon(ok ? (store.isPhone ? Icons.folder_outlined : Icons.usb) : Icons.warning_amber, color: ok ? muted : Colors.orange, size: 20),
         const SizedBox(width: 10),
         Expanded(child: Text(text, style: TextStyle(color: ok ? muted : Colors.orange.shade200, fontSize: 14))),
       ]),
@@ -358,14 +371,16 @@ class _HomeState extends State<Home> {
             : mime.startsWith('image/')
                 ? Icons.image_outlined
                 : Icons.insert_drive_file_outlined;
-    String sub = '${m['from']} · ${fmtTime(m['ts'] as int)}';
+    final out = m['dir'] == 'out';
+    String sub = '${out ? '→ ' : ''}${m['from']} · ${fmtTime(m['ts'] as int)}';
     if (isFile) sub += ' · ${fmtSize(m['size'] as num)}';
     Widget? trailing;
-    if (status == 'receiving') {
+    if (status == 'receiving' || status == 'sending') {
       final done = (p?['done'] as num?) ?? 0;
       final total = (p?['total'] as num?) ?? (m['size'] as num? ?? 1);
       final speed = (p?['speed'] as num?) ?? 0;
-      sub += ' · ${tr('receiving', 'menerima')} ${(done * 100 / (total == 0 ? 1 : total)).toStringAsFixed(0)}% · ${fmtSize(speed)}/s';
+      final retry = m['retry'] != null ? ' · ${tr('retry', 'coba lagi')} #${m['retry']}' : '';
+      sub += ' · ${status == 'sending' ? tr('sending', 'mengirim') : tr('receiving', 'menerima')}$retry ${(done * 100 / (total == 0 ? 1 : total)).toStringAsFixed(0)}% · ${fmtSize(speed)}/s';
       trailing = SizedBox(width: 120, child: LinearProgressIndicator(value: total == 0 ? null : done / total));
     } else if (status == 'received' && m['dest'] != null) {
       final mv = store.moving[m['id']];
@@ -381,6 +396,8 @@ class _HomeState extends State<Home> {
       }
     } else if (status == 'failed') {
       sub += ' · ${tr('failed', 'gagal')}: ${m['error'] ?? ''}';
+    } else if (status == 'sent') {
+      sub += ' · ✓ ${tr('sent', 'terkirim')}';
     }
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -390,13 +407,19 @@ class _HomeState extends State<Home> {
             color: panel,
             borderRadius: BorderRadius.circular(10),
             child: ListTile(
-              autofocus: first,
+              autofocus: first && !store.isPhone,
+              dense: store.isPhone,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               leading: Icon(icon, size: 30, color: status == 'failed' ? Colors.red.shade300 : null),
-              title: Text(isFile ? '${m['name']}' : '${m['text']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18)),
-              subtitle: Text(sub, style: TextStyle(color: status == 'failed' ? Colors.red.shade200 : muted, fontSize: 14)),
+              title: Text(isFile ? '${m['name']}' : '${m['text']}', maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: store.isPhone ? 15 : 18)),
+              subtitle: Text(sub, style: TextStyle(color: status == 'failed' ? Colors.red.shade200 : muted, fontSize: store.isPhone ? 12 : 14)),
               trailing: trailing,
-              onTap: isFile && status == 'received' ? () => openFile(m['id'] as String) : null,
+              onTap: isFile && status == 'received' && !out ? () => openFile(m['id'] as String) : null,
+              onLongPress: !isFile ? () {
+                Clipboard.setData(ClipboardData(text: '${m['text']}'));
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Copied', 'Disalin'))));
+              } : null,
               enabled: true,
             ),
           ),
@@ -404,11 +427,244 @@ class _HomeState extends State<Home> {
         const SizedBox(width: 6),
         IconButton(
           tooltip: tr('Delete', 'Hapus'),
-          onPressed: status == 'receiving' ? null : () => deleteItem(m),
+          onPressed: status == 'receiving' || status == 'sending' ? null : () => deleteItem(m),
           icon: const Icon(Icons.delete_outline),
         ),
       ]),
     );
+  }
+
+  // ---------------------------------------------------------------- HP
+  IconData _kindIcon(String? k) => k == 'tv' ? Icons.tv : k == 'phone' ? Icons.smartphone : Icons.laptop;
+
+  Widget _phone(Map<String, dynamic> s) {
+    final peers = (s['peers'] as List?) ?? [];
+    final items = store.history;
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: panel,
+        titleSpacing: 12,
+        title: Row(children: [
+          Image.asset('assets/icon.png', width: 28, height: 28),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('LanDrop', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              Text('${s['name']}', style: const TextStyle(fontSize: 12, color: muted), overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+        ]),
+        actions: [
+          IconButton(tooltip: tr('Receive from a phone', 'Terima dari HP lain'), icon: const Icon(Icons.qr_code_2), onPressed: () => _showLink(s)),
+          IconButton(
+            tooltip: tr('Settings', 'Pengaturan'),
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(store: store)));
+              store.refresh();
+            },
+          ),
+          IconButton(tooltip: tr('About', 'Tentang'), icon: const Icon(Icons.info_outline), onPressed: () => showAbout(context, '${s['version']}')),
+        ],
+      ),
+      body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+          child: Text(tr('SEND TO', 'KIRIM KE'), style: const TextStyle(color: muted, fontSize: 12, letterSpacing: 1)),
+        ),
+        if (peers.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Row(children: [
+              const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(tr('Looking for devices… Open LanDrop on the laptop or TV, on the same Wi-Fi.',
+                    'Mencari perangkat… Buka LanDrop di laptop atau TV, di Wi-Fi yang sama.'),
+                    style: const TextStyle(color: muted, fontSize: 13)),
+              ),
+            ]),
+          ),
+        for (final p in peers)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: Material(
+              color: panel,
+              borderRadius: BorderRadius.circular(12),
+              child: ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                leading: Icon(_kindIcon(p['kind'] as String?), color: Colors.greenAccent),
+                title: Text('${p['name']}', overflow: TextOverflow.ellipsis),
+                subtitle: Text('${p['host']}', style: const TextStyle(color: muted, fontSize: 12), overflow: TextOverflow.ellipsis),
+                onTap: () => _pickAndSend(p as Map),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(tooltip: tr('Send text', 'Kirim teks'), icon: const Icon(Icons.chat_bubble_outline), onPressed: () => _sendText(p as Map)),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
+                    onPressed: () => _pickAndSend(p as Map),
+                    icon: const Icon(Icons.upload, size: 18),
+                    label: Text(tr('Files', 'File')),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: Text(tr('HISTORY', 'RIWAYAT'), style: const TextStyle(color: muted, fontSize: 12, letterSpacing: 1)),
+        ),
+        Expanded(
+          child: items.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      tr('Tap a device to send photos, videos or files.\nTip: in the Gallery, choose Share → LanDrop.',
+                          'Ketuk perangkat untuk kirim foto, video atau file.\nTips: di Galeri, pilih Bagikan → LanDrop.'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: muted, fontSize: 14, height: 1.5),
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 4, 12),
+                  itemCount: items.length,
+                  itemBuilder: (c, i) => _item(items[i] as Map, false),
+                ),
+        ),
+      ]),
+    );
+  }
+
+  void _showLink(Map<String, dynamic> s) {
+    final link = s['link'] as String? ?? '';
+    showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: panel,
+        title: Text(tr('Receive from another phone', 'Terima dari HP lain')),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (link.isEmpty)
+            Text(tr('Not connected to Wi-Fi', 'Belum terhubung ke Wi-Fi'))
+          else ...[
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+              child: QrImageView(data: link, size: 220, padding: EdgeInsets.zero),
+            ),
+            const SizedBox(height: 12),
+            Text(tr('Scan with the other phone\'s camera. It can send without installing anything (keep LanDrop open here).',
+                'Scan pakai kamera HP lain. HP itu bisa kirim tanpa install apa pun (biarkan LanDrop terbuka di sini).'),
+                textAlign: TextAlign.center, style: const TextStyle(color: muted, fontSize: 13)),
+          ],
+        ]),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('Close', 'Tutup')))],
+      ),
+    );
+  }
+
+  Future<void> _pickAndSend(Map peer) async {
+    final r = await core.invokeMethod<String>('pick');
+    if (r == null) return;
+    final files = jsonDecode(r) as List;
+    await core.invokeMethod('send', {'peer': peer['id'], 'uris': [for (final f in files) f['uri']]});
+    _sentToast(peer, files.length);
+  }
+
+  void _sentToast(Map peer, int n) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(tr('Sending $n file(s) to ${peer['name']}…', 'Mengirim $n file ke ${peer['name']}…'))));
+  }
+
+  Future<void> _sendText(Map peer, [String initial = '']) async {
+    final c = TextEditingController(text: initial);
+    final text = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        backgroundColor: panel,
+        title: Text(tr('Text to ${peer['name']}', 'Teks ke ${peer['name']}')),
+        content: TextField(controller: c, autofocus: true, minLines: 1, maxLines: 6,
+            decoration: InputDecoration(hintText: tr('Message or link', 'Pesan atau link'))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: Text(tr('Cancel', 'Batal'))),
+          FilledButton(onPressed: () => Navigator.pop(d, c.text), child: Text(tr('Send', 'Kirim'))),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty) return;
+    await core.invokeMethod('sendText', {'peer': peer['id'], 'text': text});
+  }
+
+  bool _shareOpen = false;
+
+  /// Dibuka dari Bagikan → LanDrop: pilih perangkat tujuan lalu kirim.
+  Future<bool> _handleShare() async {
+    if (_shareOpen) return true;
+    final r = await core.invokeMethod<String>('shared');
+    if (r == null || !mounted) return false;
+    final items = jsonDecode(r) as List;
+    if (items.isEmpty) return false;
+    final isText = items.first['text'] != null;
+    final total = isText ? 0 : items.fold<num>(0, (a, f) => a + ((f['size'] as num?) ?? 0));
+    _shareOpen = true;
+    final peer = await showModalBottomSheet<Map>(
+      context: context,
+      backgroundColor: panel,
+      showDragHandle: true,
+      builder: (c) => ListenableBuilder(
+        listenable: store,
+        builder: (c, _) {
+          final peers = (store.s['peers'] as List?) ?? [];
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(
+                    isText
+                        ? tr('Send text to…', 'Kirim teks ke…')
+                        : tr('Send ${items.length} file(s) (${fmtSize(total)}) to…', 'Kirim ${items.length} file (${fmtSize(total)}) ke…'),
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                if (!isText)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(items.map((f) => f['name']).take(3).join(', ') + (items.length > 3 ? ', …' : ''),
+                        style: const TextStyle(color: muted, fontSize: 12), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  ),
+                const SizedBox(height: 10),
+                if (peers.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Row(children: [
+                      const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text(tr('Looking for devices on this Wi-Fi…', 'Mencari perangkat di Wi-Fi ini…'), style: const TextStyle(color: muted))),
+                    ]),
+                  ),
+                for (final p in peers)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(_kindIcon(p['kind'] as String?), color: Colors.greenAccent),
+                    title: Text('${p['name']}'),
+                    subtitle: Text('${p['host']}', style: const TextStyle(color: muted, fontSize: 12)),
+                    trailing: const Icon(Icons.send),
+                    onTap: () => Navigator.pop(c, p as Map),
+                  ),
+              ]),
+            ),
+          );
+        },
+      ),
+    );
+    _shareOpen = false;
+    if (peer == null) return true;
+    if (isText) {
+      await _sendText(peer, items.first['text'] as String);
+    } else {
+      await core.invokeMethod('send', {'peer': peer['id'], 'uris': [for (final f in items) f['uri']]});
+      _sentToast(peer, items.length);
+    }
+    return true;
   }
 }
 
@@ -434,7 +690,7 @@ class _SettingsPageState extends State<SettingsPage> {
         return Scaffold(
           appBar: AppBar(title: Text(tr('Settings', 'Pengaturan')), backgroundColor: bg),
           body: ListView(padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 12), children: [
-            if (s['all_files'] != true) ...[
+            if (s['all_files'] != true && s['kind'] == 'tv') ...[
               _label(tr('Permission', 'Izin')),
               Text(
                   tr('Allow "All files access" so LanDrop can save to the flash drive.',
@@ -480,7 +736,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 label: Text(tr('Choose folder', 'Pilih folder')),
               ),
             ),
-            _label(tr('TV name (shown on laptops)', 'Nama TV (tampil di laptop)')),
+            _label(deviceKind == 'tv' ? tr('TV name (shown on laptops)', 'Nama TV (tampil di laptop)') : tr('Device name (shown on laptops)', 'Nama perangkat (tampil di laptop)')),
             Row(children: [
               Expanded(child: TextField(controller: name, style: const TextStyle(fontSize: 18))),
               const SizedBox(width: 12),
@@ -688,11 +944,15 @@ class AboutBox extends StatelessWidget {
               const Text('LanDrop', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
             ]),
             const SizedBox(height: 4),
-            Text(tr('Version $version for Android TV', 'Versi $version untuk Android TV'), style: const TextStyle(color: muted, fontSize: 14)),
+            Text(deviceKind == 'tv' ? tr('Version $version for Android TV', 'Versi $version untuk Android TV') : tr('Version $version for Android', 'Versi $version untuk Android'),
+                style: const TextStyle(color: muted, fontSize: 14)),
             const SizedBox(height: 8),
             Text(
-              tr('Send videos, photos and files from phones and laptops to this TV over the same Wi-Fi. No flash drive swapping, no cables, no internet.',
-                  'Kirim video, foto dan file dari HP dan laptop ke TV ini lewat Wi-Fi yang sama. Tanpa bongkar-pasang flashdisk, tanpa kabel, tanpa internet.'),
+              deviceKind == 'tv'
+                  ? tr('Send videos, photos and files from phones and laptops to this TV over the same Wi-Fi. No flash drive swapping, no cables, no internet.',
+                      'Kirim video, foto dan file dari HP dan laptop ke TV ini lewat Wi-Fi yang sama. Tanpa bongkar-pasang flashdisk, tanpa kabel, tanpa internet.')
+                  : tr('Send photos, videos and files from this phone to laptops and TVs over the same Wi-Fi. No cables, no internet, encrypted.',
+                      'Kirim foto, video dan file dari HP ini ke laptop dan TV lewat Wi-Fi yang sama. Tanpa kabel, tanpa internet, terenkripsi.'),
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 14, height: 1.4),
             ),
