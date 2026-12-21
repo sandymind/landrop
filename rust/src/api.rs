@@ -87,7 +87,7 @@ fn get(req: &mut Request) {
         "/api/state" => {
             let show_about = !st().about_shown.swap(true, std::sync::atomic::Ordering::SeqCst);
             req.send_json(json!({"me": st().me(), "peers": st().public_peers(), "known": st().known(), "aliases": st().lock().cfg.aliases.clone(), "phones": crate::phone::online(),
-                                 "blocked": st().lock().cfg.blocked.clone(),
+                                 "blocked": st().lock().cfg.blocked.clone(), "asking": crate::guard::asking(),
                                  "history": st().history_tail(3000), "settings": st().settings(),
                                  "show_about": show_about, "native": window::is_native()}))
         }
@@ -180,6 +180,15 @@ fn post(req: &mut Request) {
             st().lock().cfg.phone_token = crate::phone::new_token();
             st().save_cfg();
             crate::phone::kick_all();
+            req.send_json(json!({"ok": true}))
+        }
+        "/api/answer" => {
+            let b = req.json();
+            let id = b["id"].as_str().unwrap_or("").to_string();
+            if id.is_empty() {
+                return req.fail(400, "id");
+            }
+            crate::guard::answer(&id, b["allow"].as_bool().unwrap_or(false));
             req.send_json(json!({"ok": true}))
         }
         "/api/block" | "/api/unblock" => {
@@ -291,6 +300,9 @@ fn settings(req: &mut Request) {
         }
         if let Some(v) = b.get("open_on_receive").and_then(Value::as_bool) {
             g.cfg.open_on_receive = v;
+        }
+        if let Some(v) = b.get("ask_new").and_then(Value::as_bool) {
+            g.cfg.ask_new = v;
         }
         if let Some(l) = s("lang").filter(|l| crate::i18n::LANGS.contains(&l.as_str())) {
             g.cfg.lang = l;

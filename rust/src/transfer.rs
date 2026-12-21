@@ -430,6 +430,9 @@ pub fn peer_text(req: &mut Request) {
     if let Some((code, msg)) = crate::guard::admit(&pid) {
         return req.fail(code, &msg);
     }
+    if let Some((code, msg)) = crate::guard::ask(&pid, &t0("ask_text"), Duration::from_secs(12)) {
+        return req.fail(code, &msg);
+    }
     let text = b["text"].as_str().unwrap_or("").to_string();
     let id = b["id"].as_str().map(String::from).unwrap_or_else(new_id);
     st().add_msg(json!({"id": id, "peer": pid, "dir": "in", "type": "text", "text": text, "ts": now_ms(),
@@ -485,6 +488,9 @@ pub fn peer_file(req: &mut Request) {
         });
     } else {
         if let Some((code, msg)) = crate::guard::admit(&pid) {
+            return req.fail(code, &msg);
+        }
+        if let Some((code, msg)) = crate::guard::ask(&pid, &name, Duration::from_secs(12)) {
             return req.fail(code, &msg);
         }
         let folder = PathBuf::from(st().cfg().save_dir);

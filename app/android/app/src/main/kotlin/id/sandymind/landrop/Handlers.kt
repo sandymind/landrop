@@ -85,6 +85,7 @@ object Handlers {
         val text = b.optString("text")
         val id = b.optString("id").ifEmpty { Core.newId() }
         Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
+        Guard.ask(pid, tr("a message", "sebuah pesan"), 12_000)?.let { (code, msg) -> return req.fail(code, msg) }
         Core.addMsg(JSONObject().put("id", id).put("peer", pid).put("dir", "in").put("type", "text").put("text", text)
             .put("ts", Core.now()).put("status", "received"))
         req.sendJson(JSONObject().put("ok", true))
@@ -131,6 +132,7 @@ object Handlers {
             Core.updateMsg(mid) { it.put("status", "receiving").put("size", total).remove("error") }
         } else {
             Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
+            Guard.ask(pid, name, 12_000)?.let { (code, msg) -> return req.fail(code, msg) }
             val (folder, dest) = try { Mover.target(total) } catch (e: IOException) {
                 Log.w("receive from ${Core.label(pid)} refused: ${e.message}")
                 return req.fail(500, e.message ?: "storage")

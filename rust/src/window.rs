@@ -65,6 +65,16 @@ pub fn maybe_open() {
     std::thread::spawn(|| open(""));
 }
 
+/// Perangkat baru minta izin: tampilkan jendela (dialog Izinkan/Tolak ada di sana) + balon.
+pub fn ask_attention(name: &str) {
+    if tray::is_ok() && !visible() {
+        tray::balloon(name, &crate::i18n::t("ask_balloon", &[("name", name)]));
+    }
+    if !visible() {
+        std::thread::spawn(|| open(""));
+    }
+}
+
 /// Notifikasi balon jika jendela LanDrop sedang tidak terlihat.
 pub fn notify_incoming(pid: &str, text: &str) {
     let n = crate::guard::burst(pid);

@@ -86,6 +86,7 @@ object Phone {
                 val text = req.json().optString("text")
                 if (text.isBlank()) return req.fail(400, "empty")
                 Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
+                Guard.ask(pid, Handlers.tr("a message", "sebuah pesan"), 60_000)?.let { (code, msg) -> return req.fail(code, msg) }
                 Core.addMsg(JSONObject().put("id", Core.newId()).put("peer", pid).put("dir", "in").put("type", "text")
                     .put("text", text).put("ts", Core.now()).put("status", "received"))
                 req.sendJson(JSONObject().put("ok", true))
@@ -160,6 +161,7 @@ h2{margin:0 0 10px}p{color:#9aa1ab;max-width:320px;line-height:1.5}.l{font-size:
         val name = Handlers.safeName(req.query["name"] ?: "file")
         val total = req.contentLength()
         Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
+        Guard.ask(pid, name, 60_000)?.let { (code, msg) -> return req.fail(code, msg) }
         val (folder, dest) = try { Mover.target(total) } catch (e: IOException) {
             Log.w("upload from phone ${Core.label(pid)} refused: ${e.message}")
             return req.fail(500, e.message ?: "storage")

@@ -161,6 +161,9 @@ pub fn handle(req: &mut Request) {
             if let Some((code, msg)) = crate::guard::admit(&pid) {
                 return req.fail(code, &msg);
             }
+            if let Some((code, msg)) = crate::guard::ask(&pid, &crate::i18n::t0("ask_text"), Duration::from_secs(60)) {
+                return req.fail(code, &msg);
+            }
             st().add_msg(json!({"id": new_id(), "peer": pid, "dir": "in", "type": "text", "text": text,
                                 "ts": now_ms(), "status": "received"}));
             req.send_json(json!({"ok": true}));
@@ -275,6 +278,9 @@ fn upload(req: &mut Request, pid: String) {
     let name = transfer::safe_name(req.query.get("name").map(|s| s.as_str()).unwrap_or("file"));
     let total = req.content_length();
     if let Some((code, msg)) = crate::guard::admit(&pid) {
+        return req.fail(code, &msg);
+    }
+    if let Some((code, msg)) = crate::guard::ask(&pid, &name, Duration::from_secs(60)) {
         return req.fail(code, &msg);
     }
     let folder = PathBuf::from(st().cfg().save_dir);

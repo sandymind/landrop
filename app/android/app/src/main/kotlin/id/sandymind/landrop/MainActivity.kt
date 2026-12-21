@@ -42,6 +42,13 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "state" -> result.success(Core.stateJson().put("all_files", hasAllFiles()).put("overlay", Popup.canOverlay(this)).toString())
                     "requestOverlay" -> result.success(requestOverlay())
+                    "answer" -> { Guard.answer(call.argument<String>("id")!!, call.argument<Boolean>("allow") == true); result.success(true) }
+                    "setAskNew" -> {
+                        Guard.askNew = call.argument<Boolean>("on") == true
+                        Core.saveCfg()
+                        Log.w("ask new devices: ${Guard.askNew}")
+                        result.success(true)
+                    }
                     "block" -> { Guard.block(call.argument<String>("id")!!); result.success(true) }
                     "unblock" -> { Guard.unblock(call.argument<String>("id")!!); result.success(true) }
                     "volumes" -> result.success(volumes().toString())

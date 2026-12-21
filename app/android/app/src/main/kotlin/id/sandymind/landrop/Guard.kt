@@ -2,6 +2,9 @@ package id.sandymind.landrop
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Blokir pengirim + anti-banjir.
@@ -18,6 +21,73 @@ object Guard {
 
     fun load(c: JSONObject) {
         c.optJSONObject("blocked")?.let { b -> b.keys().forEach { blocked[it] = b.getString(it) } }
+        askNew = c.optBoolean("ask_new", false)
+        c.optJSONArray("trusted")?.let { a -> for (i in 0 until a.length()) trusted.add(a.getString(i)) }
+    }
+
+    // ------------------------------------------------------------ tanya dulu
+    /** Perangkat yang belum pernah berkirim harus diizinkan dulu (opsional, Pengaturan). */
+    @Volatile var askNew = false
+    val trusted = LinkedHashSet<String>()
+    private class Pending { val latch = CountDownLatch(1); @Volatile var allow: Boolean? = null }
+    private val pending = HashMap<String, Pending>()
+    private const val ASK_MS = 120_000L
+
+    fun trustedJson(): JSONArray = synchronized(Core) { JSONArray(trusted.toList()) }
+
+    fun isTrusted(pid: String) = synchronized(Core) { trusted.contains(pid) } || Core.hasHistoryWith(pid)
+
+    val pendingMsg get() = Handlers.tr("Waiting for the receiver to allow this device. Send again after they accept.",
+        "Menunggu izin penerima. Kirim ulang setelah diizinkan.")
+
+    /**
+     * Kiriman pertama dari perangkat baru: tanya penerima, tunggu jawaban maks [waitMs]
+     * (pengirim aplikasi menunggu ~15 detik; HP lewat browser bisa lebih lama).
+     * null = boleh lanjut.
+     */
+    fun ask(pid: String, what: String, waitMs: Long): Pair<Int, String>? {
+        if (!askNew || pid.isEmpty() || isTrusted(pid)) return null
+        var fresh = false
+        val p = synchronized(pending) {
+            pending[pid] ?: Pending().also { pending[pid] = it; fresh = true }
+        }
+        if (fresh) {
+            val from = Core.label(pid)
+            Log.w("ask: $from ($pid) wants to send, waiting for the user")
+            Core.emit("ask", JSONObject().put("peer", pid).put("from", from).put("what", what))
+            Popup.ask(pid, from, what)
+            thread(isDaemon = true) {
+                Thread.sleep(ASK_MS)
+                val expired = synchronized(pending) { if (pending[pid] === p) { pending.remove(pid); true } else false }
+                if (expired) { Log.w("ask: no answer for ${Core.label(pid)}"); done(pid) }
+            }
+        }
+        p.latch.await(waitMs, TimeUnit.MILLISECONDS)
+        return when (p.allow) {
+            true -> null
+            false -> 403 to blockedMsg
+            null -> 403 to pendingMsg
+        }
+    }
+
+    fun answer(pid: String, allow: Boolean) {
+        val p = synchronized(pending) { pending.remove(pid) }
+        if (allow) {
+            synchronized(Core) { trusted.add(pid) }
+            Core.saveCfg()
+        }
+        Log.w("ask: ${Core.label(pid)} ${if (allow) "allowed" else "declined"}")
+        p?.let { it.allow = allow; it.latch.countDown() }
+        done(pid)
+    }
+
+    private fun done(pid: String) {
+        Popup.askDone(pid)
+        Core.emit("ask_done", JSONObject().put("peer", pid))
+    }
+
+    fun pendingJson(): JSONArray = synchronized(pending) {
+        JSONArray(pending.keys.map { JSONObject().put("peer", it).put("from", Core.label(it)) })
     }
 
     fun json(): JSONObject = synchronized(Core) { JSONObject(blocked as Map<*, *>) }
@@ -29,7 +99,7 @@ object Guard {
     fun block(pid: String) {
         if (pid.isEmpty() || pid == Core.id) return
         val name = Core.label(pid)
-        synchronized(Core) { blocked[pid] = name }
+        synchronized(Core) { blocked[pid] = name; trusted.remove(pid) }
         Core.forgetPeer(pid)
         Phone.kick(pid)
         Core.saveCfg()

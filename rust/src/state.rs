@@ -32,6 +32,10 @@ pub struct Config {
     pub phone_token: String,
     /// Perangkat yang diblokir (id -> nama saat diblokir): kirimannya ditolak.
     pub blocked: BTreeMap<String, String>,
+    /// "Tanya dulu": perangkat baru harus diizinkan sebelum boleh mengirim.
+    pub ask_new: bool,
+    /// Perangkat yang sudah diizinkan (tidak ditanya lagi).
+    pub trusted: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>, // field lain dari versi lain tetap disimpan
 }
@@ -51,6 +55,8 @@ impl Default for Config {
             aliases: BTreeMap::new(),
             phone_token: String::new(),
             blocked: BTreeMap::new(),
+            ask_new: false,
+            trusted: vec![],
             extra: Map::new(),
         }
     }
@@ -357,7 +363,7 @@ impl State {
 
     pub fn settings(&self) -> Value {
         let c = self.cfg();
-        json!({"name": c.name, "key": c.key, "save_dir": c.save_dir, "open_on_receive": c.open_on_receive,
+        json!({"name": c.name, "key": c.key, "save_dir": c.save_dir, "open_on_receive": c.open_on_receive, "ask_new": c.ask_new,
                "manual": c.manual, "lang": c.lang, "autostart": crate::install::get_autostart(),
                "installed": crate::install::is_installed_copy(), "frozen": true})
     }

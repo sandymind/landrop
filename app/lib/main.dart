@@ -81,7 +81,7 @@ class Store extends ChangeNotifier {
         return;
       }
       if (ev == 'msg' && data['dest'] == null) moving.remove(data['id']);
-      if (ev == 'received' || ev == 'text' || ev == 'share') _incoming.add({'event': ev, ...data});
+      if (ev == 'received' || ev == 'text' || ev == 'share' || ev == 'ask' || ev == 'ask_done') _incoming.add({'event': ev, ...data});
       if (ev == 'msg' && data['status'] != 'receiving') progress.remove(data['id']);
       _t?.cancel();
       _t = Timer(const Duration(milliseconds: 150), refresh);
@@ -119,6 +119,7 @@ class _HomeState extends State<Home> {
     super.initState();
     _sub = store.incoming.listen(_onIncoming);
     store.addListener(_firstAbout);
+    store.addListener(_checkAsking);
   }
 
   void _firstAbout() {
@@ -141,8 +142,60 @@ class _HomeState extends State<Home> {
 
   bool _dialogOpen = false;
 
+  // ---------------------------------------------------------------- tanya dulu (perangkat baru)
+  String? _askPid;
+
+  /// Saat aplikasi dibuka: perangkat yang masih menunggu izin langsung ditanyakan.
+  void _checkAsking() {
+    if (_askPid != null || !mounted) return;
+    final a = (store.s['asking'] as List?) ?? [];
+    if (a.isEmpty) return;
+    final m = (a.first as Map).cast<String, dynamic>();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ask({'peer': m['peer'], 'from': m['from'], 'what': ''}));
+  }
+
+  Future<void> _ask(Map<String, dynamic> e) async {
+    final pid = '${e['peer']}';
+    if (_askPid != null || !mounted) return;
+    _askPid = pid;
+    final what = '${e['what'] ?? ''}';
+    final allow = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        icon: const Icon(Icons.shield_outlined, size: 36),
+        title: Text(tr('${e['from']} wants to send', '${e['from']} ingin mengirim')),
+        content: Text(
+            [
+              if (what.isNotEmpty) what,
+              tr('This device has never sent anything here. Allow it? Allowed devices are not asked again.',
+                  'Perangkat ini belum pernah mengirim ke sini. Izinkan? Perangkat yang sudah diizinkan tidak ditanya lagi.'),
+            ].join('\n\n'),
+            style: const TextStyle(height: 1.4)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('Decline', 'Tolak'))),
+          FilledButton(autofocus: true, onPressed: () => Navigator.pop(c, true), child: Text(tr('Allow', 'Izinkan'))),
+        ],
+      ),
+    );
+    if (_askPid != pid) return; // sudah dijawab di tempat lain (kartu TV) / kedaluwarsa
+    _askPid = null;
+    if (allow != null) await core.invokeMethod('answer', {'id': pid, 'allow': allow});
+  }
+
   void _onIncoming(Map<String, dynamic> e) async {
     if (!mounted) return;
+    if (e['event'] == 'ask') {
+      _ask(e);
+      return;
+    }
+    if (e['event'] == 'ask_done') {
+      if (_askPid == '${e['peer']}') {
+        _askPid = null;
+        Navigator.of(context).popUntil((r) => r is! DialogRoute);
+      }
+      return;
+    }
     if (e['event'] == 'share') {
       _handleShare();
       return;
@@ -154,6 +207,7 @@ class _HomeState extends State<Home> {
       final what = e['event'] == 'text' ? '${e['text']}' : '📎 ${e['name']}';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         duration: const Duration(seconds: 6),
+        persist: false,
         content: Text('${e['from']}: $what', maxLines: 2, overflow: TextOverflow.ellipsis),
         action: pid.isEmpty ? null : SnackBarAction(label: tr('View', 'Lihat'), onPressed: () => _openChat(pid)),
       ));
@@ -685,6 +739,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 onPressed: () => core.invokeMethod('resetLink').then((_) => widget.store.refresh()),
                 child: Text(tr('New QR code (disconnect phones)', 'QR code baru (putuskan HP)')),
               ),
+            ),
+            _label(tr('New devices', 'Perangkat baru')),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: s['ask_new'] == true,
+              onChanged: (v) => core.invokeMethod('setAskNew', {'on': v}).then((_) => widget.store.refresh()),
+              title: Text(tr('Ask before accepting from new devices', 'Tanya dulu sebelum menerima dari perangkat baru')),
+              subtitle: Text(
+                  tr('A device that has never sent anything here must be allowed first. Allowed devices are not asked again.',
+                      'Perangkat yang belum pernah mengirim ke sini harus diizinkan dulu. Yang sudah diizinkan tidak ditanya lagi.'),
+                  style: const TextStyle(color: muted)),
             ),
             _label(tr('Blocked devices', 'Perangkat diblokir')),
             if (((s['blocked'] as List?) ?? []).isEmpty)

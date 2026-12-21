@@ -125,7 +125,7 @@ object Core {
     fun saveCfg() {
         val c = synchronized(lock) {
             JSONObject().put("id", id).put("name", name).put("key", key).put("save_dir", saveDir)
-                .put("phone_token", phoneToken).put("known", JSONObject(known as Map<*, *>)).put("blocked", Guard.json())
+                .put("phone_token", phoneToken).put("known", JSONObject(known as Map<*, *>)).put("blocked", Guard.json()).put("ask_new", Guard.askNew).put("trusted", Guard.trustedJson())
         }
         writeAtomic(cfgFile(), c.toString(1))
     }
@@ -200,6 +200,8 @@ object Core {
 
     // ------------------------------------------------------------ perangkat
     fun label(pid: String): String = synchronized(lock) { peers[pid]?.name ?: known[pid] ?: if (Phone.isPhone(pid)) "HP" else pid.take(8) }
+
+    fun hasHistoryWith(pid: String) = synchronized(lock) { history.any { it.optString("peer") == pid } }
 
     fun forgetPeer(pid: String) {
         synchronized(lock) { peers.remove(pid) }
@@ -278,6 +280,6 @@ object Core {
             .put("version", version).put("kind", kind).put("name", name).put("host", hostLabel()).put("key", key)
             .put("save_dir", saveDir).put("dir_status", saveDirStatus())
             .put("ips", JSONArray(ips)).put("link", if (ips.isEmpty()) "" else linkUrl(ips[0]))
-            .put("history", files).put("peers", ps).put("phones", JSONArray(Phone.online())).put("blocked", Guard.list())
+            .put("history", files).put("peers", ps).put("phones", JSONArray(Phone.online())).put("blocked", Guard.list()).put("ask_new", Guard.askNew).put("asking", Guard.pendingJson())
     }
 }

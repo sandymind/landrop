@@ -214,6 +214,7 @@ input,textarea{font:inherit;color:inherit}
     <div class="field"><label data-i18n="saveDir"></label><input type="text" id="sDir"></div>
     <label class="check"><input type="checkbox" id="sAuto"> <span data-i18n="autostart"></span></label>
     <label class="check"><input type="checkbox" id="sOpen"> <span data-i18n="openOnReceive"></span></label>
+    <label class="check"><input type="checkbox" id="sAsk"> <span data-i18n="askNew"></span></label>
     <div class="field"><label data-i18n="manualAdd"></label>
       <div style="display:flex;gap:6px"><input type="text" id="sManual" data-i18n-ph="manualPh"><button class="btn" id="addManual" data-i18n="add"></button></div>
       <div class="chips" id="manualList"></div>
@@ -244,6 +245,18 @@ input,textarea{font:inherit;color:inherit}
       <button class="btn" id="phoneReset" data-i18n="phoneReset"></button>
       <span style="flex:1"></span>
       <button class="btn primary" id="closePhone" data-i18n="close"></button>
+    </div>
+  </div>
+</div>
+<div class="modal-bg" id="askModal" style="z-index:1001">
+  <div class="modal" style="max-width:420px">
+    <h3 id="askTitle"></h3>
+    <p id="askWhat" style="margin:0 0 8px;font-weight:600;word-break:break-word"></p>
+    <p data-i18n="askBody" style="color:var(--muted);margin:0 0 14px;line-height:1.45"></p>
+    <div class="btns">
+      <span style="flex:1"></span>
+      <button class="btn" id="askNo" data-i18n="askNo"></button>
+      <button class="btn primary" id="askYes" data-i18n="askYes"></button>
     </div>
   </div>
 </div>
@@ -300,6 +313,8 @@ const STR = {
     pairKeyHint:'Use the <b>same</b> key on all your laptops. Only devices with the same key can see and send to each other.',
     saveDir:'Folder for received files', autostart:'Start automatically with Windows',
     openOnReceive:'Open the LanDrop window when a message/file arrives',
+    askNew:'Ask before accepting from new devices (devices that never sent here must be allowed first)',
+    askTitle:n=>`${n} wants to send`, askBody:'This device has never sent anything to this laptop. Allow it? Allowed devices are not asked again.', askYes:'Allow', askNo:'Decline',
     manualAdd:'Add a device manually (if it doesn\'t show up automatically)', manualPh:'e.g. 192.168.1.23', add:'Add',
     save:'Save', openSaveDir:'Open received folder', close:'Close', quit:'Quit LanDrop',
     aboutDesc:'Chat and send files between Windows laptops on the same network, as easy as AirDrop. No flash drive, no shared-folder setup, no internet. Send text, images, and files to one or all devices at once.',
@@ -351,6 +366,8 @@ const STR = {
     pairKeyHint:'Isi kunci yang <b>sama</b> di semua laptop Anda. Hanya perangkat dengan kunci yang sama yang bisa saling melihat dan mengirim.',
     saveDir:'Folder file yang diterima', autostart:'Jalankan otomatis saat Windows menyala',
     openOnReceive:'Buka jendela LanDrop saat ada pesan/file masuk',
+    askNew:'Tanya dulu sebelum menerima dari perangkat baru (yang belum pernah mengirim ke sini harus diizinkan dulu)',
+    askTitle:n=>`${n} ingin mengirim`, askBody:'Perangkat ini belum pernah mengirim ke laptop ini. Izinkan? Perangkat yang sudah diizinkan tidak ditanya lagi.', askYes:'Izinkan', askNo:'Tolak',
     manualAdd:'Tambah perangkat manual (jika tidak muncul otomatis)', manualPh:'contoh: 192.168.1.23', add:'Tambah',
     save:'Simpan', openSaveDir:'Buka folder terima', close:'Tutup', quit:'Keluar LanDrop',
     aboutDesc:'Chat dan kirim file antar laptop Windows di jaringan yang sama, semudah AirDrop. Tanpa flashdisk, tanpa setting share folder, tanpa internet. Kirim teks, gambar, dan file ke satu atau semua perangkat sekaligus.',
@@ -661,7 +678,7 @@ function fillSettings(){
   $('sLang').value = LANG;
   $('sName').value = st.me?.name||''; $('sName').placeholder = st.me?.model||st.me?.host||'';
   $('sNameHint').textContent = st.me?.host ? t('devNameHint', st.me.host, st.me.model) : ''; $('sKey').value = s.key||''; $('sDir').value = s.save_dir||'';
-  $('sAuto').checked = !!s.autostart; $('sOpen').checked = !!s.open_on_receive;
+  $('sAuto').checked = !!s.autostart; $('sOpen').checked = !!s.open_on_receive; $('sAsk').checked = !!s.ask_new;
   $('manualList').innerHTML = (s.manual||[]).map(a=>`<span class="chip">${esc(a)}<button data-rm="${esc(a)}">✕</button></span>`).join('');
   $('manualList').querySelectorAll('button').forEach(b=>b.onclick=async()=>{ const r=await api('/api/settings',{remove_manual:b.dataset.rm}); st.settings=r.settings; fillSettings(); });
   $('myIps').textContent = t('myIps', (st.me?.ips||[]).join(', ') || '-');
@@ -677,7 +694,7 @@ $('sLang').onchange = async ()=>{
 $('saveSettings').onclick = async ()=>{
   try{
     const r = await api('/api/settings',{name:$('sName').value, key:$('sKey').value, save_dir:$('sDir').value,
-      autostart:$('sAuto').checked, open_on_receive:$('sOpen').checked, lang:LANG});
+      autostart:$('sAuto').checked, open_on_receive:$('sOpen').checked, ask_new:$('sAsk').checked, lang:LANG});
     st.settings = r.settings; $('settings').classList.remove('show'); toast(t('saved'));
   }catch(e){ toast(t('fail', e.message)); }
 };
@@ -782,7 +799,7 @@ document.addEventListener('click', ()=>{ if(!st.native && 'Notification' in wind
 
 async function boot(){
   const s = await api('/api/state');
-  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.phones = s.phones||[]; st.native = !!s.native; st.blocked = s.blocked||{}; renderBlocked();
+  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.phones = s.phones||[]; st.native = !!s.native; st.blocked = s.blocked||{}; renderBlocked(); (s.asking||[]).forEach(a=>showAsk(a));
   st.peers = Object.fromEntries(s.peers.map(p=>[p.id,p]));
   $('myName').textContent = s.me.name; $('myName').title = s.me.host||'';
   applyLang(s.settings.lang);
@@ -794,6 +811,26 @@ applyLang('en');
 const es = new EventSource('/api/events');
 es.onopen = ()=>boot();
 es.addEventListener('peers', e=>setPeers(JSON.parse(e.data)));
+// perangkat baru minta izin (Tanya dulu)
+const askQ = [];
+function showAsk(a){
+  if(askQ.some(x=>x.peer===a.peer)) return;
+  askQ.push(a); if(askQ.length===1) renderAsk();
+}
+function renderAsk(){
+  const a = askQ[0];
+  if(!a){ $('askModal').classList.remove('show'); return; }
+  $('askTitle').textContent = t('askTitle', a.from); $('askWhat').textContent = a.what||''; $('askWhat').hidden = !a.what;
+  $('askModal').classList.add('show'); $('askYes').focus();
+}
+async function answerAsk(allow){
+  const a = askQ.shift(); renderAsk();
+  if(a) await api('/api/answer', {id:a.peer, allow}).catch(e=>toast(e.message));
+}
+$('askYes').onclick = ()=>answerAsk(true);
+$('askNo').onclick = ()=>answerAsk(false);
+es.addEventListener('ask', e=>showAsk(JSON.parse(e.data)));
+es.addEventListener('ask_done', e=>{ const p=JSON.parse(e.data).peer; const i=askQ.findIndex(x=>x.peer===p); if(i>=0){ askQ.splice(i,1); renderAsk(); } });
 es.addEventListener('settings', e=>{
   const d=JSON.parse(e.data); st.settings=d.settings; st.me=d.me; $('myName').textContent=d.me.name;
   if(d.settings.lang && d.settings.lang!==LANG) applyLang(d.settings.lang);
