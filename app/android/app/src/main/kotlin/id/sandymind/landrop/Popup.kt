@@ -34,7 +34,8 @@ import java.io.File
  */
 object Popup {
     private val main = Handler(Looper.getMainLooper())
-    private var card: View? = null
+    @Volatile private var card: View? = null
+    private var cardUsb = false
     private val hide = Runnable { dismiss() }
     @Volatile var uiVisible = false
 
@@ -102,19 +103,39 @@ object Popup {
             Handlers.tr("OK = Update   ·   BACK = Later", "OK = Perbarui   ·   BACK = Nanti"), UPDATE, "", "", 30_000)
     }
 
+    /** Flashdisk bermasalah. false = belum bisa tampil sekarang (ada kartu lain), coba lagi nanti. */
+    fun usb(status: String): Boolean {
+        if (uiVisible) return true // LanDrop di layar: spanduk oranye sudah menjelaskan
+        if (card != null) return false
+        val keep = Handlers.tr("New files are kept in the TV's storage until it is back.", "File baru disimpan dulu di memori TV sampai flashdisk kembali.")
+        val (title, body) = when (status) {
+            "unreadable" -> Handlers.tr("Flash drive plugged in but not readable", "Flashdisk tercolok tapi tidak terbaca") to
+                Handlers.tr("Close other apps that use it (such as MX Player), then unplug it and plug it in again.",
+                    "Tutup aplikasi lain yang memakainya (mis. MX Player), lalu cabut dan colok lagi.")
+            "other" -> Handlers.tr("This is a different flash drive", "Ini flashdisk yang berbeda") to
+                Handlers.tr("To save to this one, choose its folder in LanDrop › Settings.", "Untuk menyimpan ke sini, pilih foldernya di LanDrop › Pengaturan.")
+            else -> Handlers.tr("Flash drive unplugged", "Flashdisk dicabut") to keep
+        }
+        show(title, body, Handlers.tr("OK = Open LanDrop   ·   BACK = Close", "OK = Buka LanDrop   ·   BACK = Tutup"), "", "", "", 20_000, usb = true)
+        return true
+    }
+
+    /** Flashdisk terbaca lagi: tutup kartu peringatannya. */
+    fun usbDone() { main.post { if (cardUsb) dismiss() } }
+
     private const val UPDATE = "__update"
 
     fun askDone(pid: String) {
         if (askPid == pid) { askPid = ""; main.post { if (card?.tag == "ask:$pid") dismiss() } }
     }
 
-    private fun show(title: String, body: String, hint: String, playId: String, blockPid: String, from: String, ms: Long, askPid: String = "") {
+    private fun show(title: String, body: String, hint: String, playId: String, blockPid: String, from: String, ms: Long, askPid: String = "", usb: Boolean = false) {
         val ctx = Core.app
         if (!canOverlay(ctx)) { notify(ctx, title, body, playId); return }
         main.post {
             try {
                 dismiss()
-                val v = build(ctx, title, body, hint, playId, blockPid, from, askPid)
+                val v = build(ctx, title, body, hint, playId, blockPid, from, askPid, usb)
                 if (askPid.isNotEmpty()) v.tag = "ask:$askPid"
                 val wm = ctx.getSystemService(WindowManager::class.java)
                 val lp = WindowManager.LayoutParams(
@@ -129,6 +150,7 @@ object Popup {
                 }
                 wm.addView(v, lp)
                 card = v
+                cardUsb = usb
                 (v.findFocus() ?: v.findViewWithTag<View>("first") ?: v).requestFocus()
                 main.postDelayed(hide, ms)
             } catch (e: Exception) {
@@ -142,12 +164,13 @@ object Popup {
         main.removeCallbacks(hide)
         val v = card ?: return
         card = null
+        cardUsb = false
         try { Core.app.getSystemService(WindowManager::class.java).removeView(v) } catch (_: Exception) {}
     }
 
     private fun dp(ctx: Context, v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
 
-    private fun build(ctx: Context, title: String, body: String, hint: String, playId: String, blockPid: String, from: String, askPid: String = ""): View {
+    private fun build(ctx: Context, title: String, body: String, hint: String, playId: String, blockPid: String, from: String, askPid: String = "", warn: Boolean = false): View {
         val buttons = blockPid.isNotEmpty() || askPid.isNotEmpty()
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -156,7 +179,7 @@ object Popup {
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#F01B1F26"))
                 cornerRadius = dp(ctx, 16).toFloat()
-                setStroke(dp(ctx, 2), Color.parseColor(if (!buttons) "#3DDC97" else "#F5A623"))
+                setStroke(dp(ctx, 2), Color.parseColor(if (!buttons && !warn) "#3DDC97" else "#F5A623"))
             }
             elevation = dp(ctx, 8).toFloat()
         }
@@ -174,7 +197,7 @@ object Popup {
         }
         col.addView(text(title, 15f, "#9AA4B2"))
         col.addView(text(body, 19f, "#FFFFFF", bold = true, lines = 3))
-        col.addView(text(hint, 13f, if (!buttons) "#3DDC97" else "#F5C26B").apply { setPadding(0, dp(ctx, 6), 0, 0) })
+        col.addView(text(hint, 13f, if (!buttons && !warn) "#3DDC97" else "#F5C26B").apply { setPadding(0, dp(ctx, 6), 0, 0) })
         root.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         // tombol (kartu banjir) atau seluruh kartu sebagai satu tombol

@@ -69,6 +69,7 @@ object Core {
         }
         Discovery.start()
         Updater.schedule()
+        Usb.watch()
         Mover.kick()
     }
 
@@ -279,7 +280,7 @@ object Core {
         for (p in peerList()) ps.put(JSONObject().put("id", p.id).put("name", p.name).put("host", p.host).put("ip", p.ip).put("kind", p.kind))
         return JSONObject()
             .put("version", version).put("kind", kind).put("name", name).put("host", hostLabel()).put("key", key)
-            .put("save_dir", saveDir).put("dir_status", saveDirStatus())
+            .put("save_dir", saveDir).put("dir_status", saveDirStatus()).put("usb", Usb.status())
             .put("ips", JSONArray(ips)).put("link", if (ips.isEmpty()) "" else linkUrl(ips[0]))
             .put("history", files).put("peers", ps).put("phones", JSONArray(Phone.online())).put("blocked", Guard.list()).put("ask_new", Guard.askNew).put("asking", Guard.pendingJson())
     }

@@ -530,10 +530,22 @@ class _HomeState extends State<Home> {
     final allFiles = s['all_files'] == true || store.isPhone;
     final ok = st == 'ok' && allFiles;
     final dir = s['save_dir'] as String? ?? '';
+    final kept = tr('New files are kept in the TV\'s storage and moved when it is back.',
+        'File baru disimpan dulu di memori TV, lalu dipindah saat flashdisk kembali.');
+    final usb = switch (s['usb']) {
+      'unreadable' => tr('Flash drive plugged in but not readable. Close other apps that use it (such as MX Player), then unplug it and plug it in again. $kept',
+          'Flashdisk tercolok tapi tidak terbaca. Tutup aplikasi lain yang memakainya (mis. MX Player), lalu cabut dan colok lagi. $kept'),
+      'other' => tr('This is a different flash drive. To save to it, choose its folder in Settings. $kept',
+          'Ini flashdisk yang berbeda. Untuk menyimpan ke sini, pilih foldernya di Pengaturan. $kept'),
+      'missing' => tr('Flash drive not plugged in. $kept', 'Flashdisk tidak tercolok. $kept'),
+      _ => '',
+    };
     final text = !allFiles
         ? tr('LanDrop needs "All files access" to save to the flash drive. Open Settings.',
             'LanDrop perlu izin "Akses semua file" untuk menyimpan ke flashdisk. Buka Pengaturan.')
-        : st == 'missing'
+        : usb.isNotEmpty
+            ? usb
+            : st == 'missing'
             ? tr('Save folder not found (flash drive unplugged?): $dir', 'Folder simpan tidak ada (flashdisk dicabut?): $dir')
             : st == 'readonly'
                 ? tr('Save folder is read-only (NTFS flash drive? Use exFAT): $dir', 'Folder simpan tidak bisa ditulis (flashdisk NTFS? Pakai exFAT): $dir')
