@@ -207,9 +207,14 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _attach() async {
-    final r = await core.invokeMethod<String>('pick');
-    if (r == null) return;
-    final files = jsonDecode(r) as List;
+    final List? files;
+    if (widget.store.isPhone) {
+      final r = await core.invokeMethod<String>('pick');
+      files = r == null ? null : jsonDecode(r) as List;
+    } else {
+      files = await pickTvFiles(context, widget.store);
+    }
+    if (files == null || files.isEmpty) return;
     await core.invokeMethod('send', {'peer': widget.peerId, 'uris': [for (final f in files) f['uri']]});
   }
 

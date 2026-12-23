@@ -56,6 +56,13 @@ class MainActivity : FlutterActivity() {
                     "unblock" -> { Guard.unblock(call.argument<String>("id")!!); result.success(true) }
                     "volumes" -> result.success(volumes().toString())
                     "dirs" -> result.success(dirs(call.argument<String>("path")!!).toString())
+                    "files" -> {
+                        val p = call.argument<String>("path")!!
+                        Thread { // flashdisk bisa lambat
+                            val r = try { files(p)?.toString() } catch (_: Exception) { null }
+                            runOnUiThread { result.success(r) }
+                        }.start()
+                    }
                     "mkdir" -> {
                         val f = File(call.argument<String>("path")!!, Handlers.safeName(call.argument<String>("name")!!))
                         result.success(f.mkdirs() || f.isDirectory)
@@ -227,6 +234,20 @@ class MainActivity : FlutterActivity() {
         File(path).listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.sortedBy { it.name.lowercase() }?.forEach {
             out.put(JSONObject().put("name", it.name).put("path", it.absolutePath))
         }
+        return out
+    }
+
+    /** Isi folder untuk pemilih kiriman di TV: folder dulu, lalu file. null = tidak bisa dibaca. */
+    private fun files(path: String): JSONArray? {
+        val all = File(path).listFiles() ?: return null
+        val out = JSONArray()
+        all.filter { !it.name.startsWith(".") }.map { it to it.isDirectory }
+            .sortedWith(compareBy({ !it.second }, { it.first.name.lowercase() }))
+            .forEach { (f, dir) ->
+                val o = JSONObject().put("name", f.name).put("path", f.absolutePath).put("dir", dir)
+                if (!dir) o.put("size", f.length()).put("ts", f.lastModified()).put("mime", Handlers.mimeOf(f.name))
+                out.put(o)
+            }
         return out
     }
 

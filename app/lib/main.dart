@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'phone_chat.dart';
+import 'send_picker.dart';
 
 const core = MethodChannel('landrop/core');
 const events = EventChannel('landrop/events');
@@ -38,6 +39,15 @@ class App extends StatelessWidget {
         scaffoldBackgroundColor: bg,
         colorScheme: ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark, surface: panel),
         focusColor: accent.withValues(alpha: .35),
+        // remote TV: tombol terisi yang sedang terfokus harus jelas terlihat
+        filledButtonTheme: FilledButtonThemeData(
+          style: ButtonStyle(
+            side: WidgetStateProperty.resolveWith((st) =>
+                st.contains(WidgetState.focused) && FocusManager.instance.highlightMode == FocusHighlightMode.traditional
+                    ? const BorderSide(color: Colors.white, width: 3)
+                    : null),
+          ),
+        ),
         useMaterial3: true,
       ),
       home: const Home(),
@@ -211,6 +221,8 @@ class Store extends ChangeNotifier {
     final r = await core.invokeMethod<String>('state');
     s = jsonDecode(r!) as Map<String, dynamic>;
     deviceKind = s['kind'] as String? ?? 'tv';
+    // sebagian TV dianggap layar sentuh, sehingga penanda fokus remote tidak digambar
+    if (!isPhone) FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
     notifyListeners();
   }
 
@@ -547,7 +559,15 @@ class _HomeState extends State<Home> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 24, 28, 12),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(tr('Received', 'Diterima'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+        Row(children: [
+          Expanded(child: Text(tr('Received & sent', 'Diterima & dikirim'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold))),
+          FilledButton.icon(
+            autofocus: items.isEmpty,
+            onPressed: _sendFromTv,
+            icon: const Icon(Icons.send),
+            label: Text(tr('Send files', 'Kirim file')),
+          ),
+        ]),
         const SizedBox(height: 12),
         _folderBanner(s),
         Expanded(
@@ -692,6 +712,17 @@ class _HomeState extends State<Home> {
     );
   }
 
+  /// TV: pilih file dengan pemilih milik LanDrop, lalu perangkat tujuan. Kemajuannya tampil di daftar.
+  Future<void> _sendFromTv() async {
+    final items = await pickTvFiles(context, store);
+    if (items == null || items.isEmpty || !mounted || _shareOpen) return;
+    final peer = await _pickPeer(items);
+    if (peer != null) await _sendItems(peer, items);
+  }
+
+  Future<void> _sendItems(Map peer, List items) =>
+      core.invokeMethod('send', {'peer': peer['id'], 'uris': [for (final f in items) f['uri']]});
+
   bool _shareOpen = false;
 
   /// Dibuka dari Bagikan → LanDrop: pilih perangkat tujuan lalu kirim.
@@ -701,6 +732,19 @@ class _HomeState extends State<Home> {
     if (r == null || !mounted) return false;
     final items = jsonDecode(r) as List;
     if (items.isEmpty) return false;
+    final peer = await _pickPeer(items);
+    if (peer == null) return true;
+    final id = peer['id'] as String;
+    if (items.first['text'] != null) {
+      _openChat(id, items.first['text'] as String);
+    } else {
+      await _sendItems(peer, items);
+      if (store.isPhone) _openChat(id);
+    }
+    return true;
+  }
+
+  Future<Map?> _pickPeer(List items) async {
     final isText = items.first['text'] != null;
     final total = isText ? 0 : items.fold<num>(0, (a, f) => a + ((f['size'] as num?) ?? 0));
     _shareOpen = true;
@@ -739,6 +783,7 @@ class _HomeState extends State<Home> {
                   ),
                 for (final p in peers)
                   ListTile(
+                    autofocus: !store.isPhone && identical(p, peers.first),
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(_kindIcon(p['kind'] as String?), color: Colors.greenAccent),
                     title: Text('${p['name']}'),
@@ -753,16 +798,13 @@ class _HomeState extends State<Home> {
       ),
     );
     _shareOpen = false;
-    if (peer == null) return true;
-    if (isText) {
-      _openChat(peer['id'] as String, items.first['text'] as String);
-    } else {
-      await core.invokeMethod('send', {'peer': peer['id'], 'uris': [for (final f in items) f['uri']]});
-      _openChat(peer['id'] as String);
-    }
-    return true;
+    return peer;
   }
 }
+
+/// Pemilih file di TV; null kalau dibatalkan.
+Future<List?> pickTvFiles(BuildContext context, Store store) => Navigator.push<List>(context, MaterialPageRoute(
+    builder: (_) => SendPicker(saveDir: '${store.s['save_dir'] ?? ''}', allFiles: store.s['all_files'] == true)));
 
 // ------------------------------------------------------------------ pengaturan
 class SettingsPage extends StatefulWidget {
