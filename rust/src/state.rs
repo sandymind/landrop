@@ -237,7 +237,7 @@ impl State {
         let mut history: Vec<Value> = load(&d.join("history.json")).unwrap_or_default();
         for m in history.iter_mut() {
             let status = m["status"].as_str().unwrap_or("").to_string();
-            if status == "sending" || status == "receiving" {
+            if matches!(status.as_str(), "waiting" | "sending" | "receiving") {
                 m["status"] = json!("failed");
             }
         }
@@ -450,9 +450,25 @@ impl State {
 
     pub fn set_status(&self, id: &str, status: &str, error: Option<String>) {
         self.update_msg(id, |m| {
+            if m.get("status").is_some_and(|s| s == "cancelled") {
+                return; // batal itu final
+            }
             m.insert("status".into(), json!(status));
             m.insert("error".into(), error.map(Value::from).unwrap_or(Value::Null));
         });
+    }
+
+    /// Ganti status transfer yang masih berjalan; yang sudah dibatalkan/selesai tidak disentuh.
+    pub fn update_active(&self, id: &str, status: &str) -> Option<Value> {
+        let mut was = Value::Null;
+        self.update_msg(id, |m| {
+            let old = m.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+            if matches!(old.as_str(), "waiting" | "sending" | "receiving") {
+                m.insert("status".into(), json!(status));
+                was = json!(old);
+            }
+        })?;
+        (!was.is_null()).then_some(was)
     }
 
     pub fn find_msg(&self, id: &str) -> Option<Value> {
@@ -465,7 +481,9 @@ impl State {
     }
 
     pub fn clear_history(&self, peer: &str) {
-        self.lock().history.retain(|m| m["peer"] != peer);
+        // transfer yang masih berjalan/menunggu tetap tampil supaya bisa dibatalkan
+        self.lock().history.retain(|m| m["peer"] != peer
+            || matches!(m["status"].as_str(), Some("waiting" | "sending" | "receiving")));
         self.mark_dirty();
         self.emit("cleared", json!({"peer": peer}));
     }

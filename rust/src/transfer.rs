@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use crate::hash::Sha256;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -10,12 +11,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::cancel;
 use crate::i18n::{t, t0};
 use crate::net::{self, Request, CHUNK};
 use crate::state::{new_id, now_ms, st, Peer};
 
 pub const ALL: &str = "all";
 const RETRY_WINDOW: Duration = Duration::from_secs(120);
+const BUSY_WINDOW: Duration = Duration::from_secs(300);
+/// File di bawah ini lewat jalur kecil, supaya foto tidak menunggu video besar selesai.
+const SMALL: u64 = 20 * 1024 * 1024;
 
 pub fn auth_headers() -> Vec<(String, String)> {
     let c = st().cfg();
@@ -52,6 +57,16 @@ pub fn unique_path(folder: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// Nama yang belum dipakai + langsung buat .part-nya, supaya dua transfer bersamaan
+/// dengan nama file sama tidak menulis ke file yang sama.
+pub fn reserve_path(folder: &Path, name: &str) -> PathBuf {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = unique_path(folder, name);
+    let _ = File::create(part_of(&path));
+    path
+}
+
 pub fn part_of(p: &Path) -> PathBuf {
     PathBuf::from(format!("{}.part", p.display()))
 }
@@ -63,7 +78,18 @@ pub fn mime_of(name: &str) -> String {
 // ---------------------------------------------------------------- kirim
 enum SendErr {
     Rejected(String), // ditolak penerima: jangan dicoba ulang
+    Busy(String),     // 429: terlalu banyak kiriman per menit, tunggu lalu lanjut
+    Cancelled,        // 410: dibatalkan di penerima
     Retry(String),
+}
+
+fn refused(r: &net::Resp) -> SendErr {
+    match r.status {
+        409 => SendErr::Retry(r.text()),
+        410 => SendErr::Cancelled,
+        429 => SendErr::Busy(r.text()),
+        _ => SendErr::Rejected(t("rejected", &[("msg", &r.text())])),
+    }
 }
 
 fn hash_prefix(path: &Path, mut n: u64, h: &mut Sha256) -> std::io::Result<()> {
@@ -83,7 +109,12 @@ fn hash_prefix(path: &Path, mut n: u64, h: &mut Sha256) -> std::io::Result<()> {
 fn query_offset(p: &Peer, mid: &str) -> Option<u64> {
     peer_json(&p.ip, p.port, p.enc, "GET", &format!("/peer/file-offset?id={mid}"), None, 10)
         .ok()
-        .and_then(|v| v["offset"].as_u64())
+        .and_then(|v| {
+            if v["cancelled"] == true {
+                cancel::by_receiver(mid, &p.id);
+            }
+            v["offset"].as_u64()
+        })
 }
 
 struct FileInfo<'a> {
@@ -99,6 +130,7 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
                   on_progress: &dyn Fn(u64)) -> Result<Value, SendErr> {
     let retry = |e: std::io::Error| SendErr::Retry(e.to_string());
     let mut s = net::connect(&p.ip, p.port, Duration::from_secs(60), p.enc).map_err(retry)?;
+    let _sock = cancel::Sock::new(f.mid, &p.id, &s); // Batal memutus koneksi ini
     let mut hs = auth_headers();
     hs.extend([
         ("Content-Type".into(), "application/octet-stream".into()),
@@ -122,6 +154,9 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
             if n == 0 {
                 return Err(std::io::Error::other("short"));
             }
+            if cancel::stopped(f.mid, &p.id) {
+                return Err(std::io::Error::other("cancelled"));
+            }
             s.write_all(&buf[..n])?;
             hasher.update(&buf[..n]);
             done += n as u64;
@@ -137,7 +172,7 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
         let _ = s.set_read_timeout(Duration::from_secs(2));
         if let Ok(r) = net::read_response(&mut s) {
             if r.status >= 400 && r.status != 409 {
-                return Err(SendErr::Rejected(t("rejected", &[("msg", &r.text())])));
+                return Err(refused(&r));
             }
         }
         return Err(SendErr::Retry(e.to_string()));
@@ -145,8 +180,7 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
     let r = net::read_response(&mut s).map_err(retry)?;
     match r.status {
         200 => Ok(r.json()),
-        409 => Err(SendErr::Retry(r.text())),
-        _ => Err(SendErr::Rejected(t("rejected", &[("msg", &r.text())]))),
+        _ => Err(refused(&r)),
     }
 }
 
@@ -155,13 +189,36 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
 fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -> Result<(), String> {
     let mut p = p.clone();
     let (mut offset, mut attempts, mut deadline) = (0u64, 0u32, None::<Instant>);
+    let mut busy_until = None::<Instant>;
+    let stop = |p: &Peer| cancel::stopped(f.mid, &p.id);
     let (res, hasher) = loop {
+        if stop(&p) {
+            return Err(t0("cancelled_peer"));
+        }
         let mut hasher = Sha256::new();
         if offset > 0 && hash_prefix(f.path, offset, &mut hasher).is_err() {
             return Err(t0("file_changed"));
         }
         match post_file_once(&p, f, offset, &mut hasher, on_progress) {
             Ok(v) => break (v, hasher),
+            Err(_) if stop(&p) => return Err(t0("cancelled_peer")),
+            Err(SendErr::Cancelled) => {
+                cancel::by_receiver(f.mid, &p.id);
+                return Err(t0("cancelled_peer"));
+            }
+            Err(SendErr::Busy(e)) => {
+                // batas anti-banjir penerima: tunggu giliran, jangan gagal
+                if Instant::now() > *busy_until.get_or_insert_with(|| Instant::now() + BUSY_WINDOW) {
+                    return Err(e);
+                }
+                if out_msg {
+                    st().update_active(f.mid, "waiting");
+                }
+                cancel::sleep(f.mid, &p.id, Duration::from_secs(5));
+                if out_msg {
+                    st().update_active(f.mid, "sending");
+                }
+            }
             Err(SendErr::Rejected(e)) => {
                 crate::log!("send to {} ({}:{} enc={}) rejected: {e}", p.name, p.ip, p.port, p.enc);
                 return Err(e);
@@ -178,7 +235,10 @@ fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -
                 if out_msg {
                     st().update_msg(f.mid, |m| { m.insert("retry".into(), json!(attempts)); });
                 }
-                thread::sleep(Duration::from_secs((1u64 << attempts.min(4)).min(10)));
+                cancel::sleep(f.mid, &p.id, Duration::from_secs((1u64 << attempts.min(4)).min(10)));
+                if stop(&p) {
+                    return Err(t0("cancelled_peer"));
+                }
                 if let Some(q) = st().peer(&p.id) {
                     p = q; // alamat IP bisa berubah
                 }
@@ -195,13 +255,25 @@ fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -
     if attempts > 0 {
         crate::log!("send to {} finished after {attempts} retries", p.name);
     }
+    if stop(&p) {
+        return Err(t0("cancelled_peer"));
+    }
     if let Some(sha) = res["sha256"].as_str() {
         // penerima versi baru: cocokkan checksum sebelum file disimpan
         let ok = sha == hasher.hex();
         if !ok {
             crate::log!("send to {}: checksum mismatch", p.name);
         }
-        peer_json(&p.ip, p.port, p.enc, "POST", "/peer/file-done", Some(&json!({"id": f.mid, "ok": ok})), 30)?;
+        // jawabannya bisa hilang padahal file sudah tersimpan: tanya lagi, penerima menjawab ok
+        let mut tries = 0;
+        while let Err(e) = peer_json(&p.ip, p.port, p.enc, "POST", "/peer/file-done", Some(&json!({"id": f.mid, "ok": ok})), 30) {
+            tries += 1;
+            crate::log!("send to {}: confirmation failed (#{tries}): {e}", p.name);
+            if tries >= 4 || stop(&p) {
+                return Err(e);
+            }
+            cancel::sleep(f.mid, &p.id, Duration::from_secs(tries));
+        }
         if !ok {
             return Err(t0("checksum_bad"));
         }
@@ -254,6 +326,9 @@ fn deliver(mid: &str, target: &str, targets: Vec<Peer>, path: &Path, size: u64, 
         }).collect();
         hs.into_iter().map(|h| h.join().unwrap_or(("?".into(), Some("panic".into())))).collect()
     });
+    if cancel::is_cancelled(mid) {
+        return; // statusnya sudah "cancelled"
+    }
     if target == ALL {
         finish_broadcast(mid, &results);
     } else {
@@ -270,12 +345,66 @@ fn targets_for(target: &str) -> Vec<Peer> {
     if target == ALL { st().public_peers() } else { st().peer(target).into_iter().collect() }
 }
 
-static SEND_LOCK: Mutex<()> = Mutex::new(());
+// ---------------------------------------------------------------- antrean
+struct Job {
+    mid: String,
+    target: String,
+    path: PathBuf,
+    size: u64,
+    name: String,
+    mime: String,
+    ts: u64,
+    temp: bool, // salinan sementara: hapus setelah terkirim
+}
 
-/// Kirim file langsung dari disk (drop, tombol +, Ctrl+V dari Explorer). Satu file per giliran.
+/// Satu antrean per tujuan, dibagi dua jalur: file kecil dan file besar. Perangkat berbeda berjalan
+/// bersamaan; ke perangkat yang sama paling banyak satu file besar + satu file kecil sekaligus.
+static LANES: Mutex<BTreeMap<(String, bool), VecDeque<Job>>> = Mutex::new(BTreeMap::new());
+
+fn enqueue(job: Job) {
+    let key = (job.target.clone(), job.size < SMALL);
+    let mut g = LANES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(q) = g.get_mut(&key) {
+        q.push_back(job); // pekerjanya sedang jalan
+        return;
+    }
+    g.insert(key.clone(), VecDeque::from([job]));
+    drop(g);
+    thread::spawn(move || loop {
+        let job = {
+            let mut g = LANES.lock().unwrap_or_else(|e| e.into_inner());
+            match g.get_mut(&key).and_then(|q| q.pop_front()) {
+                Some(j) => j,
+                None => {
+                    g.remove(&key);
+                    return;
+                }
+            }
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&job)));
+        if job.temp {
+            let _ = fs::remove_file(&job.path);
+        }
+    });
+}
+
+fn run(j: &Job) {
+    if cancel::is_cancelled(&j.mid) {
+        return;
+    }
+    let targets = targets_for(&j.target); // yang online sekarang, bukan saat file di-drop
+    if j.target == ALL {
+        let names: Vec<String> = targets.iter().map(|p| st().label(&p.id)).collect();
+        st().update_msg(&j.mid, |m| { m.insert("targets".into(), json!(names)); });
+    }
+    st().update_active(&j.mid, "sending");
+    deliver(&j.mid, &j.target, targets, &j.path, j.size, &j.name, &j.mime, j.ts);
+}
+
+/// Kirim file langsung dari disk (drop, tombol +, Ctrl+V dari Explorer).
+/// Semua file langsung tampil di percakapan dengan status "menunggu".
 pub fn send_paths(target: String, paths: Vec<PathBuf>) {
     thread::spawn(move || {
-        let _g = SEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for path in paths {
             let Ok(meta) = fs::metadata(&path) else { continue };
             if !meta.is_file() {
@@ -283,11 +412,10 @@ pub fn send_paths(target: String, paths: Vec<PathBuf>) {
             }
             let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             let mime = mime_of(&name);
-            let targets = targets_for(&target);
             let mid = new_id();
             let ts = now_ms();
             let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "file", "name": name,
-                               "size": meta.len(), "mime": mime, "ts": ts, "status": "sending",
+                               "size": meta.len(), "mime": mime, "ts": ts, "status": "waiting",
                                "path": path.to_string_lossy()});
             if crate::phone::is_phone(&target) {
                 // HP mengambil file ini sendiri lewat browser
@@ -295,11 +423,8 @@ pub fn send_paths(target: String, paths: Vec<PathBuf>) {
                 st().add_msg(m);
                 continue;
             }
-            if target == ALL {
-                m["targets"] = json!(targets.iter().map(|p| st().label(&p.id)).collect::<Vec<_>>());
-            }
             st().add_msg(m);
-            deliver(&mid, &target, targets, &path, meta.len(), &name, &mime, ts);
+            enqueue(Job { mid, target: target.clone(), path, size: meta.len(), name, mime, ts, temp: false });
         }
     });
 }
@@ -346,21 +471,19 @@ pub fn api_send_file(req: &mut Request) {
     if let Err(e) = saved {
         let _ = fs::remove_file(&path);
         let msg = format!("{}: {e}", t0("upload_cut"));
-        st().set_status(&mid, "failed", Some(msg.clone()));
+        if !cancel::is_cancelled(&mid) {
+            st().set_status(&mid, "failed", Some(msg.clone()));
+        }
         req.close = true;
         return req.send_json_code(502, &json!({"ok": false, "error": msg}));
     }
     req.send_json(json!({"ok": true, "id": mid}));
     if to_phone {
-        st().set_status(&mid, "sent", None);
+        st().update_active(&mid, "sent");
         return;
     }
-    thread::spawn(move || {
-        deliver(&mid, &target, targets, &path, length, &name, &mime, ts);
-        if !keep {
-            let _ = fs::remove_file(&path);
-        }
-    });
+    st().update_active(&mid, "waiting");
+    enqueue(Job { mid, target, path, size: length, name, mime, ts, temp: !keep });
 }
 
 pub fn send_text(target: String, text: String) -> Result<String, String> {
@@ -464,6 +587,9 @@ pub fn peer_file(req: &mut Request) {
     let offset: u64 = req.header("X-Offset").parse().unwrap_or(0);
     let total: u64 = req.header("X-Total").parse().unwrap_or(offset + length);
     let verify = req.header("X-Verify") == "1";
+    if cancel::is_cancelled(req.header("X-Msg-Id")) || st().find_msg(req.header("X-Msg-Id")).is_some_and(|m| m["status"] == "cancelled") {
+        return req.fail(410, &t0("cancelled_peer"));
+    }
     let mid = Some(req.header("X-Msg-Id").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(new_id);
     let old = if verify { st().find_msg(&mid) } else { None }.filter(|m| {
         m["dir"] == "in" && m["peer"] == pid.as_str() && m["path"].is_string() && m["status"] != "received"
@@ -495,7 +621,7 @@ pub fn peer_file(req: &mut Request) {
         }
         let folder = PathBuf::from(st().cfg().save_dir);
         let _ = fs::create_dir_all(&folder);
-        path = unique_path(&folder, &name);
+        path = reserve_path(&folder, &name);
         st().add_msg(json!({"id": mid, "peer": pid, "dir": "in", "type": "file",
                             "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name),
                             "size": total, "mime": mime, "ts": now_ms(), "status": "receiving",
@@ -517,6 +643,9 @@ pub fn peer_file(req: &mut Request) {
             if n == 0 {
                 return Err(std::io::Error::other(t0_conn()));
             }
+            if cancel::is_cancelled(&mid) {
+                return Err(std::io::Error::other("cancelled"));
+            }
             f.write_all(&buf[..n])?;
             if let Some(h) = hasher.as_mut() {
                 h.update(&buf[..n]);
@@ -531,6 +660,11 @@ pub fn peer_file(req: &mut Request) {
         f.flush()?;
         Ok(())
     })();
+    if cancel::is_cancelled(&mid) {
+        let _ = fs::remove_file(&part);
+        crate::log!("receive from {}: cancelled", st().label(&pid));
+        return req.fail(410, &t0("cancelled_peer"));
+    }
     match res {
         Ok(()) => {
             if let Some(h) = hasher.take() {
@@ -550,6 +684,11 @@ pub fn peer_file(req: &mut Request) {
                 let _ = fs::remove_file(&part); // pengirim lama tidak bisa melanjutkan
             }
             st().set_status(&mid, "failed", Some(e.to_string()));
+            if cancel::is_cancelled(&mid) {
+                // Batal ditekan tepat saat koneksi putus
+                let _ = fs::remove_file(&part);
+                st().set_status(&mid, "cancelled", None);
+            }
             req.fail(500, &e.to_string());
         }
     }
@@ -568,6 +707,13 @@ pub fn peer_file_done(req: &mut Request) {
     };
     let path = PathBuf::from(m["path"].as_str().unwrap_or(""));
     let part = part_of(&path);
+    if cancel::is_cancelled(id) {
+        let _ = fs::remove_file(&part);
+        return req.fail(410, &t0("cancelled_peer"));
+    }
+    if m["status"] == "received" {
+        return req.send_json(json!({"ok": true})); // sudah selesai, jawaban sebelumnya hilang di jalan
+    }
     if !part.exists() {
         return req.fail(404, "not found");
     }
@@ -586,6 +732,10 @@ pub fn peer_file_done(req: &mut Request) {
 pub fn peer_file_offset(req: &mut Request) {
     let pid = req.header("X-From").to_string();
     let id = req.query.get("id").cloned().unwrap_or_default();
+    if let Some(m) = st().find_msg(&id).filter(|m| m["status"] == "cancelled" && m["peer"] == pid.as_str()) {
+        // offset = ukuran penuh: pengirim lama lalu mengirim badan kosong dan pasti membaca jawaban 410
+        return req.send_json(json!({"offset": m["size"], "cancelled": true}));
+    }
     let off = st().find_msg(&id)
         .filter(|m| m["dir"] == "in" && m["peer"] == pid.as_str() && m["path"].is_string() && m["status"] != "received")
         .and_then(|m| fs::metadata(part_of(Path::new(m["path"].as_str().unwrap_or("")))).ok())

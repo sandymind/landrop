@@ -26,6 +26,11 @@ const accent = Color(0xFF3B82F6);
 
 void main() => runApp(const App());
 
+/// Transfer file yang masih berjalan atau menunggu giliran (bisa dibatalkan).
+bool active(Map m) => m['type'] == 'file' && const ['waiting', 'sending', 'receiving'].contains(m['status']);
+
+String cancelledText(Map m) => m['by_peer'] == true ? tr('cancelled by the other device', 'dibatalkan oleh perangkat lain') : tr('cancelled', 'dibatalkan');
+
 class App extends StatelessWidget {
   const App({super.key});
 
@@ -209,7 +214,7 @@ class Store extends ChangeNotifier {
       if (ev == 'update') return;
       if (ev == 'msg' && data['dest'] == null) moving.remove(data['id']);
       if (ev == 'received' || ev == 'text' || ev == 'share' || ev == 'ask' || ev == 'ask_done' || ev == 'update_prompt') _incoming.add({'event': ev, ...data});
-      if (ev == 'msg' && data['status'] != 'receiving') progress.remove(data['id']);
+      if (ev == 'msg' && !active(data)) progress.remove(data['id']);
       _t?.cancel();
       _t = Timer(const Duration(milliseconds: 150), refresh);
     });
@@ -601,7 +606,30 @@ class _HomeState extends State<Home> {
     );
   }
 
+  /// Tombol ✕ (atau OK di remote TV) pada transfer yang sedang berjalan/menunggu.
+  Future<void> cancelItem(Map m) async {
+    final n = store.history.where((x) => active(x as Map)).length;
+    final r = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(tr('Cancel this transfer?', 'Batalkan transfer ini?')),
+        content: Text('${m['name']}'),
+        actions: [
+          TextButton(autofocus: true, onPressed: () => Navigator.pop(c), child: Text(tr('Keep going', 'Lanjutkan'))),
+          if (n > 1) TextButton(onPressed: () => Navigator.pop(c, 'all'), child: Text(tr('Cancel all ($n)', 'Batalkan semua ($n)'))),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+              onPressed: () => Navigator.pop(c, 'one'),
+              child: Text(tr('Cancel transfer', 'Batalkan transfer'))),
+        ],
+      ),
+    );
+    if (r == 'one') await core.invokeMethod('cancel', {'id': m['id']});
+    if (r == 'all') await core.invokeMethod('cancelAll', {});
+  }
+
   Widget _item(Map m, bool first) {
+    final running = active(m);
     final isFile = m['type'] == 'file';
     final mime = (m['mime'] as String?) ?? '';
     final status = m['status'];
@@ -636,6 +664,10 @@ class _HomeState extends State<Home> {
         sub += ' · ${tr('moving to flash drive', 'memindahkan ke flashdisk')} ${(done * 100 / total).toStringAsFixed(0)}%';
         trailing = SizedBox(width: 120, child: LinearProgressIndicator(value: done / total, color: Colors.teal));
       }
+    } else if (status == 'waiting') {
+      sub += ' · ${tr('waiting…', 'menunggu…')}';
+    } else if (status == 'cancelled') {
+      sub += ' · ${cancelledText(m)}';
     } else if (status == 'failed') {
       sub += ' · ${tr('failed', 'gagal')}: ${m['error'] ?? ''}';
     } else if (status == 'sent') {
@@ -657,7 +689,7 @@ class _HomeState extends State<Home> {
                   style: TextStyle(fontSize: store.isPhone ? 15 : 18)),
               subtitle: Text(sub, style: TextStyle(color: status == 'failed' ? Colors.red.shade200 : muted, fontSize: store.isPhone ? 12 : 14)),
               trailing: trailing,
-              onTap: isFile && status == 'received' && !out ? () => openFile(m['id'] as String) : null,
+              onTap: running ? () => cancelItem(m) : isFile && status == 'received' && !out ? () => openFile(m['id'] as String) : null,
               onLongPress: !isFile ? () {
                 Clipboard.setData(ClipboardData(text: '${m['text']}'));
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Copied', 'Disalin'))));
@@ -668,9 +700,9 @@ class _HomeState extends State<Home> {
         ),
         const SizedBox(width: 6),
         IconButton(
-          tooltip: tr('Delete', 'Hapus'),
-          onPressed: status == 'receiving' || status == 'sending' ? null : () => deleteItem(m),
-          icon: const Icon(Icons.delete_outline),
+          tooltip: running ? tr('Cancel', 'Batal') : tr('Delete', 'Hapus'),
+          onPressed: () => running ? cancelItem(m) : deleteItem(m),
+          icon: Icon(running ? Icons.close : Icons.delete_outline),
         ),
       ]),
     );

@@ -170,6 +170,12 @@ pub fn handle(req: &mut Request) {
             crate::window::notify_incoming(&pid, &text);
             crate::window::maybe_open();
         }
+        ("POST", "/m/api/cancel") => {
+            let id = req.json()["id"].as_str().unwrap_or("").to_string();
+            let mine = st().find_msg(&id).is_some_and(|m| m["peer"] == pid.as_str() && m["dir"] == "in");
+            let ok = mine && crate::cancel::cancel_by_peer(&id, &pid);
+            req.send_json(json!({"ok": ok}))
+        }
         ("POST", "/m/api/upload") => upload(req, pid),
         ("GET", p) if p.starts_with("/m/api/file/") => {
             let id = p.rsplit('/').next().unwrap_or("").to_string();
@@ -277,6 +283,9 @@ fn upload(req: &mut Request, pid: String) {
     req.close = true;
     let name = transfer::safe_name(req.query.get("name").map(|s| s.as_str()).unwrap_or("file"));
     let total = req.content_length();
+    if req.query.get("id").is_some_and(|i| crate::cancel::is_cancelled(i)) {
+        return req.fail(410, &t0("cancelled")); // browser mengulang POST sendiri kalau koneksinya diputus
+    }
     if let Some((code, msg)) = crate::guard::admit(&pid) {
         return req.fail(code, &msg);
     }
@@ -285,9 +294,11 @@ fn upload(req: &mut Request, pid: String) {
     }
     let folder = PathBuf::from(st().cfg().save_dir);
     let _ = fs::create_dir_all(&folder);
-    let path = transfer::unique_path(&folder, &name);
+    let path = transfer::reserve_path(&folder, &name);
     let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name.clone());
-    let mid = new_id();
+    // halaman HP memilih id sendiri supaya bisa membatalkan unggahannya
+    let mid = req.query.get("id").filter(|i| i.len() == 32 && i.bytes().all(|b| b.is_ascii_hexdigit()) && st().find_msg(i).is_none())
+        .cloned().unwrap_or_else(new_id);
     st().add_msg(json!({"id": mid, "peer": pid, "dir": "in", "type": "file", "name": fname, "size": total,
                         "mime": transfer::mime_of(&fname), "ts": now_ms(), "status": "receiving",
                         "path": path.to_string_lossy()}));
@@ -300,6 +311,9 @@ fn upload(req: &mut Request, pid: String) {
         while done < total {
             let want = ((total - done).min(CHUNK as u64)) as usize;
             let n = req.read_body(&mut buf[..want])?;
+            if crate::cancel::is_cancelled(&mid) {
+                return Err(io::Error::other(t0("cancelled")));
+            }
             if n == 0 {
                 return Err(io::Error::other(t0("conn_cut")));
             }
@@ -316,6 +330,10 @@ fn upload(req: &mut Request, pid: String) {
     let m = st().find_msg(&mid).unwrap_or(Value::Null);
     match res.and_then(|_| transfer::finish_received(&m, &pid, &part, &path)) {
         Ok(()) => req.send_json(json!({"ok": true, "id": mid})),
+        Err(_) if crate::cancel::is_cancelled(&mid) => {
+            let _ = fs::remove_file(&part);
+            req.fail(410, &t0("cancelled"));
+        }
         Err(e) => {
             crate::log!("upload from phone {} stopped: {e}", st().label(&pid));
             let _ = fs::remove_file(&part);

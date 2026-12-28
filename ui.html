@@ -73,6 +73,11 @@ input,textarea{font:inherit;color:inherit}
 .meta button{color:var(--accent);font-size:11px;padding:0}
 .meta button:hover{text-decoration:underline}
 .meta .bad{color:var(--bad)}
+.meta button.x{color:var(--bad);font-weight:600}
+.active-bar{flex:none;display:flex;align-items:center;gap:10px;padding:7px 16px;border-top:1px solid var(--line);background:var(--panel);color:var(--muted);font-size:12.5px}
+.active-bar[hidden]{display:none}
+.active-bar span{flex:1}
+.active-bar button{color:var(--bad);font-weight:600}
 .composer{flex:none;padding:12px 16px;border-top:1px solid var(--line);background:var(--panel);display:flex;gap:8px;align-items:flex-end}
 .composer textarea{flex:1;resize:none;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px 12px;max-height:180px;min-height:42px;outline:none}
 .composer textarea:focus{border-color:var(--accent)}
@@ -192,6 +197,7 @@ input,textarea{font:inherit;color:inherit}
     </button>
   </div>
   <div class="msgs" id="msgs" hidden></div>
+  <div class="active-bar" id="activeBar" hidden><span id="activeN"></span><button id="cancelAll"></button></div>
   <div class="composer" id="composer" hidden>
     <button class="iconbtn" id="attach" data-i18n-title="attachTitle">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
@@ -325,6 +331,7 @@ const STR = {
     sentToNames:(n,names)=>`Messages & files go to ${n} device${n>1?'s':''}: ${names}`,
     offlineHint:'Offline — messages can\'t be sent until the device is online',
     copy:'Copy', copyImg:'Copy image', open:'Open', showInFolder:'Show in folder',
+    waiting:'Waiting…', cancel:'✕ Cancel', cancelAll:'✕ Cancel all', cancelled:'Cancelled', cancelledPeer:'Cancelled by the other device', cancelAllConfirm:n=>`Cancel ${n} transfers?`, activeN:n=>`${n} files in progress or waiting`,
     failed:'Failed', partial:(d,t)=>`⚠ Sent to ${d}/${t} devices`,
     sendingToN:n=>`Sending to ${n} devices…`, sending:'Sending…', receiving:'Receiving…', reconnect:n=>`Connection lost — resuming (try ${n})…`,
     sentToCount:n=>`✓ Sent to ${n} device${n>1?'s':''}`, sent:'✓ Sent',
@@ -378,6 +385,7 @@ const STR = {
     sentToNames:(n,names)=>`Pesan & file dikirim ke ${n} perangkat: ${names}`,
     offlineHint:'Offline — pesan tidak bisa dikirim sampai perangkat online',
     copy:'Salin', copyImg:'Salin gambar', open:'Buka', showInFolder:'Tampilkan di folder',
+    waiting:'Menunggu…', cancel:'✕ Batal', cancelAll:'✕ Batalkan semua', cancelled:'Dibatalkan', cancelledPeer:'Dibatalkan oleh perangkat lain', cancelAllConfirm:n=>`Batalkan ${n} transfer?`, activeN:n=>`${n} file sedang berjalan atau menunggu`,
     failed:'Gagal', partial:(d,t)=>`⚠ Terkirim ke ${d}/${t} perangkat`,
     sendingToN:n=>`Mengirim ke ${n} perangkat…`, sending:'Mengirim…', receiving:'Menerima…', reconnect:n=>`Koneksi putus — melanjutkan (percobaan ${n})…`,
     sentToCount:n=>`✓ Terkirim ke ${n} perangkat`, sent:'✓ Terkirim',
@@ -498,6 +506,13 @@ function renderHead(){
 
 // ---------- messages
 const DONE = ['received','sent','partial'];
+const ACTIVE = ['waiting','sending','receiving'];
+const activeFiles = ()=> st.history.filter(m=>m.peer===st.current && m.type==='file' && ACTIVE.includes(m.status));
+function renderActive(){
+  const n = st.current ? activeFiles().length : 0;
+  $('activeBar').hidden = n < 2;
+  $('activeN').textContent = t('activeN', n); $('cancelAll').textContent = t('cancelAll');
+}
 function msgHtml(m){
   const prog = st.progress[m.id];
   let body;
@@ -508,7 +523,7 @@ function msgHtml(m){
   } else {
     const ext = (m.name.split('.').pop()||'').slice(0,4).toUpperCase();
     const busy = m.status==='sending'||m.status==='receiving';
-    const pct = busy && prog ? Math.round(prog.done/Math.max(prog.total,1)*100) : (busy?0:100);
+    const pct = busy && prog ? Math.round(prog.done/Math.max(prog.total,1)*100) : 0;
     const extra = busy && prog ? ` · ${pct}% · ${fmtSize(prog.speed)}/s` : '';
     body = `<div class="bubble"><div class="file"><div class="ext">${esc(ext||'FILE')}</div><div style="min-width:0;flex:1">
       <div class="fn">${esc(m.name)}</div><small>${fmtSize(m.size||0)}${extra}</small>
@@ -521,7 +536,10 @@ function msgHtml(m){
     acts.push(`<button data-act="open" data-id="${m.id}">${t('open')}</button>`);
     acts.push(`<button data-act="folder" data-id="${m.id}">${t('showInFolder')}</button>`);
   }
-  const status = m.status==='failed' ? `<span class="bad" title="${esc(m.error||'')}">${t('failed')}${m.error?': '+esc(m.error).slice(0,80):''}</span>`
+  if(m.type==='file' && ACTIVE.includes(m.status)) acts.push(`<button class="x" data-act="cancel" data-id="${m.id}">${t('cancel')}</button>`);
+  const status = m.status==='waiting' ? t('waiting')
+    : m.status==='cancelled' ? t(m.by_peer ? 'cancelledPeer' : 'cancelled')
+    : m.status==='failed' ? `<span class="bad" title="${esc(m.error||'')}">${t('failed')}${m.error?': '+esc(m.error).slice(0,80):''}</span>`
     : m.status==='partial' ? `<span class="warn" title="${esc(m.error||'')}">${t('partial', m.delivered, m.total)}</span>`
     : m.status==='sending' && m.retry ? t('reconnect', m.retry)
     : m.status==='sending' ? (m.targets ? t('sendingToN', m.targets.length) : t('sending'))
@@ -536,12 +554,13 @@ function renderMsgs(scroll){
   let html = '', lastDay = '';
   for(const m of ms){ const d = fmtDay(m.ts); if(d!==lastDay){ html += `<div class="day">${d}</div>`; lastDay=d; } html += msgHtml(m); }
   if(!ms.length) html = `<div class="placeholder"><div>${t('noMsgs')}</div></div>`;
-  box.innerHTML = html;
+  box.innerHTML = html; renderActive();
   if(scroll || near){ box.scrollTop = box.scrollHeight; box.querySelectorAll('img').forEach(i=>i.onload=()=>{ box.scrollTop = box.scrollHeight; }); }
 }
 function patchMsg(m){
   const el = document.getElementById('m-'+m.id);
   if(el){ el.outerHTML = msgHtml(m); } else { renderMsgs(false); }
+  renderActive();
   const box=$('msgs'); if(box.scrollHeight - box.scrollTop - box.clientHeight < 200) box.scrollTop = box.scrollHeight;
 }
 
@@ -553,9 +572,14 @@ $('msgs').addEventListener('click', async e=>{
   try{
     if(b.dataset.act==='copy'){ await navigator.clipboard.writeText(m.text); toast(t('textCopied')); }
     else if(b.dataset.act==='copyimg'){ await copyImage(m); toast(t('imgCopied')); }
+    else if(b.dataset.act==='cancel'){ b.disabled = true; await api('/api/cancel',{id:m.id}); }
     else await api('/api/open',{id:m.id, what:b.dataset.act==='folder'?'folder':'file'});
   }catch(err){ toast(t('fail', err.message)); }
 });
+$('cancelAll').onclick = async ()=>{
+  const n = activeFiles().length; if(!n || !confirm(t('cancelAllConfirm', n))) return;
+  try{ await api('/api/cancel',{peer:st.current}); }catch(e){ toast(t('fail', e.message)); }
+};
 $('lightbox').onclick = ()=>$('lightbox').classList.remove('show');
 
 async function copyImage(m){
@@ -835,16 +859,22 @@ es.addEventListener('settings', e=>{
   const d=JSON.parse(e.data); st.settings=d.settings; st.me=d.me; $('myName').textContent=d.me.name;
   if(d.settings.lang && d.settings.lang!==LANG) applyLang(d.settings.lang);
 });
-es.addEventListener('cleared', e=>{ const d=JSON.parse(e.data); st.history = st.history.filter(m=>m.peer!==d.peer); renderPeers(); if(st.current===d.peer) renderMsgs(true); });
+es.addEventListener('cleared', e=>{ const d=JSON.parse(e.data); st.history = st.history.filter(m=>m.peer!==d.peer || ACTIVE.includes(m.status)); renderPeers(); if(st.current===d.peer) renderMsgs(true); });
 es.addEventListener('progress', e=>{
   const d = JSON.parse(e.data); st.progress[d.id]=d;
-  const m = st.history.find(x=>x.id===d.id); if(m && m.peer===st.current) patchMsg(m);
+  const m = st.history.find(x=>x.id===d.id); if(!m || m.peer!==st.current) return;
+  // hanya angka & garisnya: mengganti seluruh elemen 4x per detik membuat klik di tombol Batal meleset
+  const el = document.getElementById('m-'+m.id), bar = el?.querySelector('.bar i'), small = el?.querySelector('.file small');
+  if(!bar || !small) return patchMsg(m);
+  const tmp = document.createElement('div'); tmp.innerHTML = msgHtml(m);
+  const nb = tmp.querySelector('.bar i'), ns = tmp.querySelector('.file small');
+  if(nb && ns){ bar.style.width = nb.style.width; small.textContent = ns.textContent; }
 });
 es.addEventListener('msg', e=>{
   const m = JSON.parse(e.data); const i = st.history.findIndex(x=>x.id===m.id);
   const isNew = i<0;
   if(isNew) st.history.push(m); else st.history[i]=m;
-  if(m.status!=='sending' && m.status!=='receiving') delete st.progress[m.id];
+  if(!ACTIVE.includes(m.status)) delete st.progress[m.id];
   if(isNew && m.dir==='in'){
     if(st.current!==m.peer || document.hidden) st.unread[m.peer]=(st.unread[m.peer]||0)+1;
     if(!st.current) select(m.peer);

@@ -34,6 +34,7 @@ pub fn handle(req: &mut Request) {
             ("POST", "/peer/text") => transfer::peer_text(req),
             ("POST", "/peer/file") => transfer::peer_file(req),
             ("POST", "/peer/file-done") => transfer::peer_file_done(req),
+            ("POST", "/peer/file-cancel") => crate::cancel::peer_cancel(req),
             _ => req.fail(404, "not found"),
         };
     }
@@ -175,6 +176,15 @@ fn post(req: &mut Request) {
             }
         }
         "/api/send-file" => transfer::api_send_file(req),
+        "/api/cancel" => {
+            // {id}: satu transfer; {peer}: semua yang berjalan/menunggu di percakapan itu
+            let b = req.json();
+            let n = match b["peer"].as_str() {
+                Some(peer) => crate::cancel::cancel_all(peer),
+                None => crate::cancel::cancel(b["id"].as_str().unwrap_or("")) as usize,
+            };
+            req.send_json(json!({"ok": n > 0, "count": n}))
+        }
         "/api/settings" => settings(req),
         "/api/phone-reset" => {
             st().lock().cfg.phone_token = crate::phone::new_token();

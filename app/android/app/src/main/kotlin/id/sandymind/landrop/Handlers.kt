@@ -23,6 +23,7 @@ object Handlers {
                 "POST" to "/peer/text" -> text(req)
                 "POST" to "/peer/file" -> file(req)
                 "POST" to "/peer/file-done" -> fileDone(req)
+                "POST" to "/peer/file-cancel" -> Cancel.fromPeer(req)
                 else -> req.fail(404, "not found")
             }
         }
@@ -36,6 +37,14 @@ object Handlers {
             .trim(' ', '.')
         val cut = cleaned.take(180)
         return cut.ifEmpty { "file" }
+    }
+
+    /** Nama yang belum dipakai + langsung buat .part-nya, supaya dua transfer bersamaan tidak menulis ke file yang sama. */
+    @Synchronized
+    fun reservePath(folder: File, name: String): File {
+        val p = uniquePath(folder, name)
+        try { partOf(p).createNewFile() } catch (_: IOException) {}
+        return p
     }
 
     fun uniquePath(folder: File, name: String): File {
@@ -115,6 +124,7 @@ object Handlers {
         val total = req.header("X-Total").toLongOrNull() ?: (offset + length)
         val verify = req.header("X-Verify") == "1"
         val mid = req.header("X-Msg-Id").ifEmpty { Core.newId() }
+        if (Cancel.isCancelled(mid) || Core.findMsg(mid)?.optString("status") == "cancelled") return req.fail(410, Cancel.byPeerMsg)
         val old = (if (verify) Core.findMsg(mid) else null)?.takeIf {
             it.optString("dir") == "in" && it.optString("peer") == pid && it.has("path") && it.optString("status") != "received"
         }
@@ -137,7 +147,7 @@ object Handlers {
                 Log.w("receive from ${Core.label(pid)} refused: ${e.message}")
                 return req.fail(500, e.message ?: "storage")
             }
-            path = uniquePath(folder, name)
+            path = reservePath(folder, name)
             Core.addMsg(JSONObject().put("id", mid).put("peer", pid).put("dir", "in").put("type", "file").put("name", path.name)
                 .put("size", total).put("mime", mime).put("ts", Core.now()).put("status", "receiving").put("path", path.absolutePath)
                 .apply { if (dest != null) put("dest", dest.absolutePath) })
@@ -154,6 +164,7 @@ object Handlers {
                 while (done < total) {
                     val n = req.readBody(buf, minOf(total - done, CHUNK.toLong()).toInt())
                     if (n <= 0) throw IOException(tr("Connection lost", "Koneksi terputus"))
+                    if (Cancel.isCancelled(mid)) throw IOException("cancelled")
                     f.write(buf, 0, n)
                     md?.update(buf, 0, n)
                     done += n
@@ -167,10 +178,19 @@ object Handlers {
                 f.fd.sync()
             }
         } catch (e: Exception) {
+            if (Cancel.isCancelled(mid)) {
+                part.delete()
+                return try { req.fail(410, Cancel.byPeerMsg) } catch (_: Exception) {}
+            }
             Log.w("receive from ${Core.label(pid)} (${req.client.hostAddress}) stopped: ${e.message}${if (verify) " (sender can resume)" else ""}")
             if (!verify) part.delete()
             Core.setStatus(mid, "failed", e.message)
+            if (Cancel.isCancelled(mid)) part.delete() // Batal ditekan tepat saat koneksi putus
             return try { req.fail(500, e.message ?: "error") } catch (_: Exception) {}
+        }
+        if (Cancel.isCancelled(mid)) {
+            part.delete()
+            return req.fail(410, Cancel.byPeerMsg)
         }
         if (md != null) {
             // tunggu konfirmasi checksum dari pengirim (/peer/file-done)
@@ -192,6 +212,12 @@ object Handlers {
             ?: return req.fail(404, "not found")
         val path = File(m.getString("path"))
         val part = partOf(path)
+        if (Cancel.isCancelled(id)) {
+            part.delete()
+            return req.fail(410, Cancel.byPeerMsg)
+        }
+        // sudah selesai, jawaban sebelumnya hilang di jalan
+        if (m.optString("status") == "received") return req.sendJson(JSONObject().put("ok", true))
         if (!part.exists()) return req.fail(404, "not found")
         if (b.optBoolean("ok")) {
             try { Core.finishReceived(id, pid, part, path) } catch (e: Exception) { return req.fail(500, e.message ?: "error") }
@@ -206,7 +232,12 @@ object Handlers {
     private fun fileOffset(req: Req) {
         val pid = req.header("X-From")
         val id = req.query["id"] ?: ""
-        val off = Core.findMsg(id)?.takeIf {
+        val m = Core.findMsg(id)
+        if (m != null && m.optString("status") == "cancelled" && m.optString("peer") == pid) {
+            // offset = ukuran penuh: pengirim lama lalu mengirim badan kosong dan pasti membaca jawaban 410
+            return req.sendJson(JSONObject().put("offset", m.optLong("size", 0)).put("cancelled", true))
+        }
+        val off = m?.takeIf {
             it.optString("dir") == "in" && it.optString("peer") == pid && it.has("path") && it.optString("status") != "received"
         }?.let { partOf(File(it.getString("path"))).takeIf { p -> p.exists() }?.length() } ?: 0L
         req.sendJson(JSONObject().put("offset", off))

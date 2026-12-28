@@ -90,6 +90,8 @@ class MainActivity : FlutterActivity() {
                         true
                     } catch (e: Exception) { false })
                     "open" -> result.success(Popup.open(this, call.argument<String>("id")!!))
+                    "cancel" -> { Cancel.cancel(call.argument<String>("id")!!); result.success(true) }
+                    "cancelAll" -> result.success(Cancel.cancelAll(call.argument<String>("peer")))
                     "delete" -> {
                         val id = call.argument<String>("id")!!
                         val m = Core.findMsg(id)

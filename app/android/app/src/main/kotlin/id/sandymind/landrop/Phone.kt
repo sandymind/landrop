@@ -92,6 +92,11 @@ object Phone {
                 req.sendJson(JSONObject().put("ok", true))
                 Core.emit("text", JSONObject().put("from", Core.label(pid)).put("peer", pid).put("text", text))
             }
+            req.method == "POST" && path == "/m/api/cancel" -> {
+                val id = req.json().optString("id")
+                val mine = Core.findMsg(id)?.let { it.optString("peer") == pid && it.optString("dir") == "in" } == true
+                req.sendJson(JSONObject().put("ok", mine && Cancel.stop(id, true) != null))
+            }
             req.method == "POST" && path == "/m/api/upload" -> upload(req, pid)
             req.method == "GET" && path.startsWith("/m/api/file/") -> file(req, pid, path.substringAfterLast('/'))
             else -> req.fail(404, "not found")
@@ -160,14 +165,17 @@ h2{margin:0 0 10px}p{color:#9aa1ab;max-width:320px;line-height:1.5}.l{font-size:
     private fun upload(req: Req, pid: String) {
         val name = Handlers.safeName(req.query["name"] ?: "file")
         val total = req.contentLength()
+        // browser mengulang POST sendiri kalau koneksinya diputus: jangan buat transfer baru
+        if (Cancel.isCancelled(req.query["id"] ?: "")) return req.fail(410, Handlers.tr("Cancelled", "Dibatalkan"))
         Guard.admit(pid)?.let { (code, msg) -> return req.fail(code, msg) }
         Guard.ask(pid, name, 60_000)?.let { (code, msg) -> return req.fail(code, msg) }
         val (folder, dest) = try { Mover.target(total) } catch (e: IOException) {
             Log.w("upload from phone ${Core.label(pid)} refused: ${e.message}")
             return req.fail(500, e.message ?: "storage")
         }
-        val path = Handlers.uniquePath(folder, name)
-        val mid = Core.newId()
+        val path = Handlers.reservePath(folder, name)
+        // halaman HP memilih id sendiri supaya bisa membatalkan unggahannya
+        val mid = req.query["id"]?.takeIf { it.matches(Regex("[0-9a-fA-F]{32}")) && Core.findMsg(it) == null } ?: Core.newId()
         Core.addMsg(JSONObject().put("id", mid).put("peer", pid).put("dir", "in").put("type", "file").put("name", path.name)
             .put("size", total).put("mime", Handlers.mimeOf(path.name)).put("ts", Core.now()).put("status", "receiving")
             .put("path", path.absolutePath).apply { if (dest != null) put("dest", dest.absolutePath) })
@@ -181,6 +189,7 @@ h2{margin:0 0 10px}p{color:#9aa1ab;max-width:320px;line-height:1.5}.l{font-size:
                 while (done < total) {
                     val n = req.readBody(buf, minOf(total - done, CHUNK.toLong()).toInt())
                     if (n <= 0) throw IOException(Handlers.tr("Connection lost", "Koneksi terputus"))
+                    if (Cancel.isCancelled(mid)) throw IOException("cancelled")
                     f.write(buf, 0, n)
                     done += n
                     val now = System.nanoTime()
@@ -192,9 +201,15 @@ h2{margin:0 0 10px}p{color:#9aa1ab;max-width:320px;line-height:1.5}.l{font-size:
                 }
                 f.fd.sync()
             }
+            if (Cancel.isCancelled(mid)) throw IOException("cancelled")
             Core.finishReceived(mid, pid, part, path)
             req.sendJson(JSONObject().put("ok", true).put("id", mid))
         } catch (e: Exception) {
+            if (Cancel.isCancelled(mid)) {
+                part.delete()
+                try { req.fail(410, Handlers.tr("Cancelled", "Dibatalkan")) } catch (_: Exception) {}
+                return
+            }
             Log.w("upload from phone ${Core.label(pid)} stopped: ${e.message}")
             part.delete()
             Core.setStatus(mid, "failed", e.message)

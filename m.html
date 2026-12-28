@@ -30,7 +30,7 @@ header{display:flex;align-items:center;gap:10px;padding:10px 14px;padding-top:ca
 .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.2);margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:#fff;width:0;transition:width .2s}
 .meta{font-size:11.5px;color:var(--muted);margin-top:3px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .meta a,.meta button{color:var(--accent);background:none;border:0;padding:0;font:inherit;text-decoration:none;cursor:pointer}
-.meta .bad{color:var(--bad)}
+.meta .bad{color:var(--bad)}.meta button.x{color:var(--bad);font-weight:600;padding:4px 0}
 .dl{display:inline-flex;align-items:center;gap:6px;margin-top:8px;background:var(--accent);color:#fff!important;border-radius:9px;padding:7px 12px;font-weight:600;font-size:13.5px;text-decoration:none}
 .empty{margin:auto;text-align:center;color:var(--muted);padding:30px;line-height:1.5}
 .empty .big{font-size:44px;color:var(--text)}
@@ -76,11 +76,11 @@ const L = {
   en:{connected:'Connected to laptop', offline:'Reconnecting…', ph:'Message', empty:'Send text, photos and files to this laptop.<br>Files from the laptop appear here.',
       download:'Download', save:'Save', copy:'Copy', copied:'Copied', sending:'Sending…', sent:'Sent', failed:'Failed', fromLaptop:'From laptop',
       keepOn:'Keep this screen on until sending is finished', relinkT:'Link expired', relinkP:'Open LanDrop on the laptop, click the phone button, then scan the QR code again.',
-      queued:'Waiting…', today:'Today', yesterday:'Yesterday'},
+      queued:'Waiting…', cancel:'✕ Cancel', cancelled:'Cancelled', today:'Today', yesterday:'Yesterday'},
   id:{connected:'Terhubung ke laptop', offline:'Menyambung ulang…', ph:'Pesan', empty:'Kirim teks, foto dan file ke laptop ini.<br>File dari laptop muncul di sini.',
       download:'Unduh', save:'Simpan', copy:'Salin', copied:'Disalin', sending:'Mengirim…', sent:'Terkirim', failed:'Gagal', fromLaptop:'Dari laptop',
       keepOn:'Biarkan layar tetap menyala sampai pengiriman selesai', relinkT:'Link tidak berlaku', relinkP:'Buka LanDrop di laptop, klik tombol HP, lalu pindai QR code-nya lagi.',
-      queued:'Menunggu…', today:'Hari ini', yesterday:'Kemarin'},
+      queued:'Menunggu…', cancel:'✕ Batal', cancelled:'Dibatalkan', today:'Hari ini', yesterday:'Kemarin'},
 };
 let T = L.en;
 // Terhubung ke LanDrop di TV Android: ganti kata "laptop" dengan "TV"
@@ -145,15 +145,22 @@ function msgHtml(m){
   const acts = [];
   if(m.type==='text' && !mine) acts.push(`<button data-copy="${m.id}">${T.copy}</button>`);
   if(m.type==='file' && !mine && (m.mime||'').startsWith('image/')) acts.push(`<a href="/m/api/file/${m.id}?dl=1" download="${esc(m.name)}">${T.save}</a>`);
-  const status = mine ? (m.status==='failed' ? `<span class="bad">${T.failed}</span>` : m.status==='receiving' ? T.sending : T.sent) : '';
+  const status = mine ? (m.status==='failed' ? `<span class="bad">${T.failed}</span>` : m.status==='cancelled' ? T.cancelled : m.status==='receiving' ? T.sending : T.sent) : '';
   return `<div class="row ${mine?'mine':'theirs'}">${body}<div class="meta"><span>${fmtTime(m.ts)}</span>${status?`<span>${status}</span>`:''}${acts.join('')}</div></div>`;
 }
 function uploadHtml(u){
   const ext = (u.file.name.split('.').pop()||'').slice(0,4).toUpperCase();
   const pct = u.total ? u.done/u.total*100 : 0;
-  return `<div class="row mine"><div class="bubble"><div class="file"><div class="ext">${esc(ext)}</div><div><div class="fn">${esc(u.file.name)}</div>
+  return `<div class="row mine" id="u-${u.id}"><div class="bubble"><div class="file"><div class="ext">${esc(ext)}</div><div><div class="fn">${esc(u.file.name)}</div>
     <small>${fmtSize(u.file.size)}</small><div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div></div></div></div>
-    <div class="meta"><span>${u.started ? T.sending+' '+pct.toFixed(0)+'%' : T.queued}</span></div></div>`;
+    <div class="meta"><span>${u.started ? T.sending+' '+pct.toFixed(0)+'%' : T.queued}</span><button class="x" data-cancel="${u.id}">${T.cancel}</button></div></div>`;
+}
+// hanya angka & garisnya: menggambar ulang semuanya membuat ketukan di tombol Batal meleset
+function patchUpload(u){
+  const el = document.getElementById('u-'+u.id); if(!el || !u.started) return;
+  const pct = u.total ? u.done/u.total*100 : 0;
+  el.querySelector('.bar i').style.width = pct.toFixed(1)+'%';
+  el.querySelector('.meta span').textContent = T.sending+' '+pct.toFixed(0)+'%';
 }
 function render(stick){
   const box = $('msgs'); const near = stick || box.scrollHeight - box.scrollTop - box.clientHeight < 150;
@@ -169,6 +176,7 @@ function render(stick){
 $('msgs').addEventListener('click', e=>{
   const img = e.target.closest('img[data-id]');
   if(img){ $('lightImg').src = img.src; $('lightbox').classList.add('show'); return; }
+  const x = e.target.closest('[data-cancel]'); if(x) return cancelUpload(x.dataset.cancel);
   const c = e.target.closest('[data-copy]');
   if(c){ const m = st.history.find(x=>x.id===c.dataset.copy); if(m) copyText(m.text); }
 });
@@ -191,16 +199,26 @@ $('input').addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey &&
 function autoGrow(){ const t=$('input'); t.style.height='auto'; t.style.height=Math.min(t.scrollHeight,120)+'px'; }
 $('input').addEventListener('input', autoGrow);
 $('attach').onclick = ()=>$('file').click();
-$('file').onchange = ()=>{ for(const f of $('file').files) st.uploads.push({file:f, done:0, total:f.size, started:false}); $('file').value=''; render(true); pump(); };
+$('file').onchange = ()=>{ for(const f of $('file').files) st.uploads.push({id:newId(), file:f, done:0, total:f.size, started:false}); $('file').value=''; render(true); pump(); };
 
+// id 32 hex, dipakai juga oleh laptop untuk pesan ini (tanpa HTTPS crypto.randomUUID tidak ada)
+const newId = ()=> [...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
+function cancelUpload(id){
+  const u = st.uploads.find(x=>x.id===id); if(!u) return;
+  u.cancelled = true;
+  if(u.started){
+    api('/m/api/cancel', {id}).catch(()=>{}).finally(()=>u.xhr && u.xhr.abort());
+  } else { st.uploads = st.uploads.filter(x=>x!==u); render(); }
+}
 let pumping = false;
 async function pump(){
   if(pumping) return; pumping = true; $('keepOn').hidden = false;
   while(st.uploads.length){
     const u = st.uploads[0]; u.started = true; render();
     const ok = await upload(u);
-    st.uploads.shift();
-    if(!ok) toast(T.failed+': '+u.file.name);
+    st.uploads = st.uploads.filter(x=>x!==u);
+    if(!ok && u.gone) toast(T.cancelled+': '+u.file.name);
+    else if(!ok && !u.cancelled) toast(T.failed+': '+u.file.name);
     render();
   }
   pumping = false; $('keepOn').hidden = true;
@@ -209,9 +227,10 @@ async function pump(){
 function upload(u){
   return new Promise(res=>{
     const x = new XMLHttpRequest();
-    x.open('POST', '/m/api/upload?name='+encodeURIComponent(u.file.name));
-    x.upload.onprogress = e=>{ u.done = e.loaded; u.total = e.total||u.file.size; render(); };
-    x.onload = ()=>{ if(x.status===401) relink(); res(x.status===200); };
+    u.xhr = x;
+    x.open('POST', '/m/api/upload?id='+u.id+'&name='+encodeURIComponent(u.file.name));
+    x.upload.onprogress = e=>{ u.done = e.loaded; u.total = e.total||u.file.size; patchUpload(u); };
+    x.onload = ()=>{ if(x.status===401) relink(); if(x.status===410) u.gone = true; res(x.status===200); };
     x.onerror = x.onabort = ()=>res(false);
     x.send(u.file);
   });
@@ -236,8 +255,8 @@ function connect(){
     if(m.status!=='receiving') delete st.progress[m.id];
     render(i<0);
   });
-  es.addEventListener('progress', e=>{ const p = JSON.parse(e.data); st.progress[p.id] = p; render(); });
-  es.addEventListener('cleared', ()=>{ st.history = []; render(true); });
+  es.addEventListener('progress', e=>{ const p = JSON.parse(e.data); st.progress[p.id] = p; });
+  es.addEventListener('cleared', ()=>{ st.history = st.history.filter(m=>m.status==='receiving'); render(true); });
   es.addEventListener('relink', relink);
 }
 setLang((navigator.language||'').startsWith('id') ? 'id' : 'en'); setOnline(false);

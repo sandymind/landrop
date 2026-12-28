@@ -14,12 +14,34 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** Mengirim ke laptop/TV LanDrop lain (sisi klien, sama dengan rust/src/transfer.rs). */
 object Sender {
-    private val queue = Executors.newSingleThreadExecutor()
     private const val RETRY_WINDOW_MS = 120_000L
+    private const val BUSY_WINDOW_MS = 300_000L
+    /** File di bawah ini lewat jalur kecil, supaya foto tidak menunggu video besar selesai. */
+    private const val SMALL = 20L * 1024 * 1024
+
+    /**
+     * Satu jalur per perangkat untuk teks, file kecil dan file besar. Perangkat berbeda berjalan bersamaan;
+     * ke perangkat yang sama paling banyak satu file besar + satu file kecil sekaligus.
+     */
+    private val lanes = HashMap<String, ThreadPoolExecutor>()
+    private fun lane(peerId: String, kind: String): ThreadPoolExecutor = synchronized(lanes) {
+        lanes.getOrPut("$peerId/$kind") {
+            ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()).apply { allowCoreThreadTimeOut(true) }
+        }
+    }
+
+    fun tellCancel(peerId: String, mid: String) {
+        thread(isDaemon = true) {
+            try { json(peer(peerId), "POST", "/peer/file-cancel", JSONObject().put("id", mid), 5_000) } catch (_: Exception) {}
+        }
+    }
 
     class Resp(val status: Int, val body: String) {
         fun json(): JSONObject = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
@@ -118,7 +140,7 @@ object Sender {
         val mid = Core.newId()
         Core.addMsg(JSONObject().put("id", mid).put("peer", peerId).put("dir", "out").put("type", "text").put("text", text)
             .put("ts", Core.now()).put("status", "sending"))
-        queue.execute {
+        lane(peerId, "text").execute {
             try {
                 val r = json(peer(peerId), "POST", "/peer/text", JSONObject().put("text", text).put("id", mid))
                 if (r.status != 200) throw IOException(r.error())
@@ -157,15 +179,18 @@ object Sender {
             // pegang file sejak awal: izin baca dari aplikasi Galeri bisa dicabut saat layar ditutup
             val pfd = try { Core.app.contentResolver.openFileDescriptor(u, "r") } catch (e: Exception) { null }
             Core.addMsg(JSONObject().put("id", mid).put("peer", peerId).put("dir", "out").put("type", "file").put("name", it.name)
-                .put("size", it.size).put("mime", it.mime).put("ts", Core.now()).put("status", if (pfd == null) "failed" else "sending")
+                .put("size", it.size).put("mime", it.mime).put("ts", Core.now()).put("status", if (pfd == null) "failed" else "waiting")
                 .apply { if (pfd == null) put("error", Handlers.tr("Cannot read the file", "File tidak bisa dibaca")) })
             if (pfd == null) continue
             Busy.inc()
-            queue.execute {
+            lane(peerId, if (it.size in 0 until SMALL) "small" else "big").execute {
                 try {
+                    if (Cancel.isCancelled(mid)) return@execute
+                    Core.setStatus(mid, "sending")
                     sendFile(peerId, it, pfd, mid)
                     Core.setStatus(mid, "sent")
                 } catch (e: Exception) {
+                    if (Cancel.isCancelled(mid)) return@execute
                     Log.w("send ${it.name} to ${Core.label(peerId)} failed: ${e.message}")
                     Core.setStatus(mid, "failed", e.message)
                 } finally {
@@ -177,13 +202,39 @@ object Sender {
     }
 
     private class Rejected(msg: String) : Exception(msg)
+    private class TooMany(msg: String) : Exception(msg)
+
+    /** Jawaban gagal dari penerima → exception yang sesuai. */
+    private fun refused(r: Resp, mid: String): Exception = when (r.status) {
+        409 -> IOException(r.error())
+        410 -> { Cancel.stop(mid, true); Rejected(Cancel.byPeerMsg) }
+        429 -> TooMany(r.error())
+        else -> Rejected(r.error())
+    }
+
+    /** Jawaban bisa hilang padahal file sudah tersimpan: tanya lagi, jangan kirim ulang seluruh file. */
+    private fun confirm(p: Peer, mid: String, ok: Boolean): Resp {
+        var tries = 0
+        while (true) {
+            try {
+                return json(p, "POST", "/peer/file-done", JSONObject().put("id", mid).put("ok", ok), 30_000)
+            } catch (e: IOException) {
+                tries++
+                Log.w("send to ${p.name}: confirmation failed (#$tries): ${e.message}")
+                if (tries >= 4 || Cancel.isCancelled(mid)) throw Rejected(e.message ?: "file-done")
+                Cancel.sleep(mid, tries * 1000L)
+            }
+        }
+    }
 
     private fun sendFile(peerId: String, f: Item, pfd: ParcelFileDescriptor, mid: String) {
         var offset = 0L
         var attempts = 0
         var deadline = 0L
+        var busyUntil = 0L
         val size = if (f.size >= 0) f.size else pfd.statSize
         while (true) {
+            if (Cancel.isCancelled(mid)) throw IOException("cancelled")
             val p = peer(peerId)
             val md = MessageDigest.getInstance("SHA-256")
             try {
@@ -191,23 +242,33 @@ object Sender {
                 val sha = res.optString("sha256")
                 if (sha.isNotEmpty()) {
                     val ok = sha == Core.hex(md.digest())
-                    val r = json(p, "POST", "/peer/file-done", JSONObject().put("id", mid).put("ok", ok), 30_000)
-                    if (r.status != 200) throw Rejected(r.error())
+                    val r = confirm(p, mid, ok)
+                    if (r.status != 200) throw refused(r, mid).let { x -> x as? Rejected ?: Rejected(r.error()) }
                     if (!ok) throw Rejected(Handlers.tr("Checksum mismatch", "Checksum tidak cocok"))
                 }
                 if (attempts > 0) Log.w("send to ${p.name} finished after $attempts retries")
                 return
             } catch (e: Rejected) {
                 throw IOException(e.message)
+            } catch (e: TooMany) {
+                // batas anti-banjir penerima: tunggu giliran, jangan gagal
+                if (busyUntil == 0L) busyUntil = System.currentTimeMillis() + BUSY_WINDOW_MS
+                if (System.currentTimeMillis() > busyUntil) throw IOException(e.message)
+                Core.setStatus(mid, "waiting")
+                Cancel.sleep(mid, 5_000)
+                Core.setStatus(mid, "sending")
             } catch (e: Exception) {
+                if (Cancel.isCancelled(mid)) throw e
                 attempts++
                 Log.w("send to ${p.name} interrupted (from byte $offset/$size), retry #$attempts: ${e.message}")
                 if (deadline == 0L) deadline = System.currentTimeMillis() + RETRY_WINDOW_MS
                 if (System.currentTimeMillis() > deadline) throw IOException(e.message)
                 Core.updateMsg(mid) { it.put("retry", attempts) }
-                Thread.sleep(minOf(1000L shl minOf(attempts, 4), 10_000L))
+                Cancel.sleep(mid, minOf(1000L shl minOf(attempts, 4), 10_000L))
+                if (Cancel.isCancelled(mid)) throw e
                 offset = try {
                     val r = json(peer(peerId), "GET", "/peer/file-offset?id=$mid", null, 10_000)
+                    if (r.json().optBoolean("cancelled")) Cancel.stop(mid, true)
                     r.json().optLong("offset", 0).takeIf { it in 0..size } ?: 0
                 } catch (_: Exception) { 0 }
             }
@@ -227,7 +288,7 @@ object Sender {
             md.update(buf, 0, n)
             pre += n
         }
-        connect(p).use { c ->
+        connect(p).use { c -> return Cancel.guard(mid, c.sock) {
             val hs = headers()
             hs += listOf(
                 "Content-Type" to "application/octet-stream", "X-Name" to quote(f.name), "X-Mime" to f.mime,
@@ -242,6 +303,7 @@ object Sender {
                 while (done < size) {
                     val n = stream.read(buf, 0, minOf(size - done, CHUNK.toLong()).toInt())
                     if (n <= 0) throw Rejected(Handlers.tr("File changed", "File berubah"))
+                    if (Cancel.isCancelled(mid)) throw IOException("cancelled")
                     c.out.write(buf, 0, n)
                     md.update(buf, 0, n)
                     done += n
@@ -260,17 +322,14 @@ object Sender {
                 try {
                     c.sock.soTimeout = 2000
                     val r = readResponse(c.inp)
-                    if (r.status >= 400 && r.status != 409) throw Rejected(r.error())
-                } catch (r: Rejected) { throw r } catch (_: Exception) {}
+                    if (r.status >= 400 && r.status != 409) throw refused(r, mid)
+                } catch (r: Rejected) { throw r } catch (r: TooMany) { throw r } catch (_: Exception) {}
                 throw e
             }
             val r = readResponse(c.inp)
-            return when (r.status) {
-                200 -> r.json()
-                409 -> throw IOException(r.error())
-                else -> throw Rejected(r.error())
-            }
-        }
+            if (r.status != 200) throw refused(r, mid)
+            r.json()
+        } }
     }
 }
 

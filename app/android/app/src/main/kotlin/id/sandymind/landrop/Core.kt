@@ -117,7 +117,7 @@ object Core {
             for (i in 0 until h.length()) {
                 val m = h.getJSONObject(i)
                 // transfer yang terputus saat aplikasi ditutup
-                if (m.optString("status") == "receiving") m.put("status", "failed")
+                if (m.optString("status") in Cancel.ACTIVE) m.put("status", "failed")
                 history.add(m)
             }
         } catch (_: Exception) {}
@@ -132,9 +132,12 @@ object Core {
         writeAtomic(cfgFile(), c.toString(1))
     }
 
+    private val histLock = Any() // beberapa transfer bisa menyimpan bersamaan
     private fun saveHistory() {
-        val a = synchronized(lock) { JSONArray(history.map { JSONObject(it.toString()) }) }
-        writeAtomic(histFile(), a.toString())
+        synchronized(histLock) {
+            val a = synchronized(lock) { JSONArray(history.map { JSONObject(it.toString()) }) }
+            writeAtomic(histFile(), a.toString())
+        }
     }
 
     private fun writeAtomic(f: File, text: String) {
@@ -176,8 +179,10 @@ object Core {
     }
 
     fun setStatus(id: String, status: String, error: String? = null) = updateMsg(id) {
-        it.put("status", status)
-        if (error != null) it.put("error", error) else it.remove("error")
+        if (it.optString("status") != "cancelled") { // batal itu final
+            it.put("status", status)
+            if (error != null) it.put("error", error) else it.remove("error")
+        }
     }
 
     fun removeMsg(id: String) {

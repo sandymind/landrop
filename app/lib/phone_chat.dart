@@ -245,7 +245,16 @@ class _ChatPageState extends State<ChatPage> {
                 widget.openFile('${m['id']}');
               },
             ),
-          ListTile(
+          if (active(m))
+            ListTile(
+              leading: const Icon(Icons.close),
+              title: Text(tr('Cancel transfer', 'Batalkan transfer')),
+              onTap: () {
+                Navigator.pop(c);
+                core.invokeMethod('cancel', {'id': m['id']});
+              },
+            )
+          else ListTile(
             leading: const Icon(Icons.delete_outline),
             title: Text(incoming ? tr('Delete / block…', 'Hapus / blokir…') : tr('Delete…', 'Hapus…')),
             onTap: () {
@@ -266,6 +275,7 @@ class _ChatPageState extends State<ChatPage> {
         final ch = chat;
         // riwayat dari Kotlin: terbaru dulu → cocok dengan ListView terbalik (terbaru di bawah)
         final msgs = store.history.where((m) => m['peer'] == widget.peerId).toList();
+        final running = msgs.where((m) => active(m as Map)).length;
         final canSend = ch.online && !ch.browserPhone;
         return Scaffold(
           appBar: AppBar(
@@ -311,6 +321,21 @@ class _ChatPageState extends State<ChatPage> {
                       },
                     ),
             ),
+            if (running > 1)
+              Container(
+                color: panel,
+                padding: const EdgeInsets.fromLTRB(16, 0, 6, 0),
+                child: Row(children: [
+                  Expanded(
+                      child: Text(tr('$running files in progress or waiting', '$running file berjalan atau menunggu'),
+                          style: const TextStyle(color: muted, fontSize: 13))),
+                  TextButton(
+                    style: TextButton.styleFrom(foregroundColor: Colors.red.shade300),
+                    onPressed: () => core.invokeMethod('cancelAll', {'peer': widget.peerId}),
+                    child: Text(tr('Cancel all', 'Batalkan semua')),
+                  ),
+                ]),
+              ),
             if (ch.browserPhone)
               _note(tr('This phone uses the browser: it can send to you, but files can\'t be sent to it from here.',
                   'HP ini memakai browser: bisa mengirim ke sini, tapi tidak bisa dikirimi file dari sini.'))
@@ -450,6 +475,10 @@ class _ChatPageState extends State<ChatPage> {
         child: LinearProgressIndicator(value: total == 0 ? null : done / total, minHeight: 3, color: out ? Colors.white : accent,
             backgroundColor: out ? Colors.white24 : line),
       );
+    } else if (status == 'waiting') {
+      sub += ' · ${tr('waiting…', 'menunggu…')}';
+    } else if (status == 'cancelled') {
+      sub += ' · ${cancelledText(m)}';
     } else if (status == 'received' && m['dest'] != null) {
       sub += ' · ${tr('moving…', 'memindahkan…')}';
     }
@@ -471,6 +500,13 @@ class _ChatPageState extends State<ChatPage> {
             Text(sub, style: TextStyle(fontSize: 12, color: out ? Colors.white70 : muted)),
           ]),
         ),
+        if (active(m))
+          IconButton(
+            tooltip: tr('Cancel', 'Batal'),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => core.invokeMethod('cancel', {'id': m['id']}),
+            icon: Icon(Icons.close, size: 20, color: out ? Colors.white : muted),
+          ),
       ]),
       if (bar != null) SizedBox(width: 200, child: bar),
     ]);

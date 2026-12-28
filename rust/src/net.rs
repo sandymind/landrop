@@ -223,6 +223,11 @@ pub struct Conn {
 }
 
 impl Conn {
+    /// Salinan socket, untuk memutus koneksi dari thread lain (tombol Batal).
+    pub fn socket(&self) -> Option<TcpStream> {
+        self.sock.try_clone().ok()
+    }
+
     pub fn set_read_timeout(&self, t: Duration) -> io::Result<()> {
         self.sock.set_read_timeout(Some(t))
     }
