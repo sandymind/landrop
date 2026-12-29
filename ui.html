@@ -76,6 +76,12 @@ input,textarea{font:inherit;color:inherit}
 .meta button.x{color:var(--bad);font-weight:600}
 .active-bar{flex:none;display:flex;align-items:center;gap:10px;padding:7px 16px;border-top:1px solid var(--line);background:var(--panel);color:var(--muted);font-size:12.5px}
 .active-bar[hidden]{display:none}
+.upd-bar{flex:none;display:flex;align-items:center;gap:8px;padding:9px 16px;background:var(--accent-2);border-bottom:1px solid var(--accent);font-size:13px}
+.upd-bar[hidden]{display:none}
+.upd-bar .txt{flex:1;min-width:0}
+.upd-bar .btn{padding:5px 12px;white-space:nowrap}
+.upd-prog{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:6px}
+.upd-prog i{display:block;height:100%;background:var(--accent);transition:width .25s}
 .active-bar span{flex:1}
 .active-bar button{color:var(--bad);font-weight:600}
 .composer{flex:none;padding:12px 16px;border-top:1px solid var(--line);background:var(--panel);display:flex;gap:8px;align-items:flex-end}
@@ -173,6 +179,7 @@ input,textarea{font:inherit;color:inherit}
 </aside>
 
 <main class="main" id="main">
+  <div class="upd-bar" id="updBar" hidden></div>
   <div class="placeholder" id="placeholder">
     <div>
       <div style="font-size:46px">⇄</div>
@@ -347,6 +354,9 @@ const STR = {
     checking:'Checking for updates…', upToDate:'✓ You have the latest version', checkAgain:'Check again',
     newVersion:v=>`New version ${v} is available`, newHint:'Download it, run LanDrop.exe, and choose Yes. Your chats and settings are kept.',
     download:'Download update', whatsNew:'What\'s new', tryAgain:'Try again', updateAvail:'Update available',
+    updNow:'Update now', updLater:'Later', updTry:'Try again', updBrowser:'Download in browser', updStop:'Cancel',
+    newHintAuto:'LanDrop closes for a moment and opens again. Your chats and settings are kept.',
+    updDown:p=>`Downloading update… ${p}%`, updWait:'Update ready. Waiting for the current transfers to finish…', updInst:'Installing. LanDrop will open again by itself…',
     opening:'Opening download in your browser…', updFail:'Couldn\'t check for updates. Check your internet connection.',
   },
   id: {
@@ -401,6 +411,9 @@ const STR = {
     checking:'Mengecek update…', upToDate:'✓ Anda memakai versi terbaru', checkAgain:'Cek lagi',
     newVersion:v=>`Versi baru ${v} tersedia`, newHint:'Unduh, jalankan LanDrop.exe, lalu pilih Yes. Chat dan pengaturan tetap tersimpan.',
     download:'Unduh update', whatsNew:'Apa yang baru', tryAgain:'Coba lagi', updateAvail:'Update tersedia',
+    updNow:'Update sekarang', updLater:'Nanti', updTry:'Coba lagi', updBrowser:'Unduh lewat browser', updStop:'Batal',
+    newHintAuto:'LanDrop tertutup sebentar lalu terbuka lagi. Chat dan pengaturan tetap tersimpan.',
+    updDown:p=>`Mengunduh update… ${p}%`, updWait:'Update siap. Menunggu transfer yang berjalan selesai…', updInst:'Memasang. LanDrop akan terbuka lagi sendiri…',
     opening:'Membuka unduhan di browser…', updFail:'Tidak bisa mengecek update. Periksa koneksi internet.',
   },
 };
@@ -730,17 +743,35 @@ $('openSaveDir').onclick = ()=>api('/api/open',{what:'savedir'});
 $('openLog').onclick = ()=>api('/api/open',{what:'log'}).catch(e=>toast(e.message));
 
 // ---------- about + cek update
-let upd = null, updBusy = false;
+let upd = null, updBusy = false, updJob = null, updHide = false;
+const ub = (act, label, primary) => `<button class="btn${primary?' primary':''}" data-upd="${act}">${label}</button>`;
+/** Isi pemberitahuan (dipakai di atas chat dan di About): teks, garis kemajuan, tombol. */
+function updView(){
+  const j = updJob, s = j?.state;
+  if(s==='downloading'){
+    const p = j.total ? Math.floor(j.done*100/j.total) : 0;
+    return {txt:t('updDown', p), prog:p, btns:ub('stop', t('updStop'))};
+  }
+  if(s==='waiting') return {txt:t('updWait'), prog:100, btns:ub('stop', t('updStop'))};
+  if(s==='installing') return {txt:t('updInst'), prog:100, btns:''};
+  if(s==='error') return {txt:esc(j.error), btns:ub('now', t('updTry'), true)+ub('download', t('updBrowser'))};
+  if(!upd?.newer) return null;
+  return {title:t('newVersion', 'v'+esc(upd.latest)), hint:t(upd.auto ? 'newHintAuto' : 'newHint'),
+          btns:(upd.auto ? ub('now', t('updNow'), true) : ub('download', '⬇ '+t('download'), true))+ub('notes', t('whatsNew'))};
+}
+const progHtml = v => v.prog===undefined ? '' : `<div class="upd-prog"><i style="width:${v.prog}%"></i></div>`;
 function renderUpdate(){
-  const box = $('upd');
-  if(updBusy){ box.innerHTML = t('checking'); }
+  const box = $('upd'), bar = $('updBar'), v = updView();
+  if(v && !(updBusy && !updJob)){
+    box.innerHTML = `<div class="new"><b>${v.title ? '🎉 '+v.title : v.txt}</b>${v.hint ? `<small>${v.hint}</small>` : ''}${progHtml(v)}<div style="margin-top:8px">${v.btns}</div></div>`;
+  }
+  else if(updBusy){ box.innerHTML = t('checking'); }
   else if(!upd){ box.innerHTML = ''; }
   else if(upd.error){ box.innerHTML = `${t('updFail')}<button class="linkbtn" data-upd="check">${t('tryAgain')}</button>`; }
-  else if(upd.newer){
-    box.innerHTML = `<div class="new"><b>🎉 ${t('newVersion', 'v'+esc(upd.latest))}</b><small>${t('newHint')}</small>
-      <button class="btn primary" data-upd="download">⬇ ${t('download')}</button><button class="btn" data-upd="notes">${t('whatsNew')}</button></div>`;
-  }
   else { box.innerHTML = `<span class="ok">${t('upToDate')}</span><button class="linkbtn" data-upd="check">${t('checkAgain')}</button>`; }
+  const show = v && (updJob || !(updHide || upd?.snoozed));
+  bar.hidden = !show;
+  if(show) bar.innerHTML = `<div class="txt">${v.title ? `🎉 <b>${v.title}</b>` : v.txt}${progHtml(v)}</div>${v.btns}${!updJob || updJob.state==='error' ? ub('later', t('updLater')) : ''}`;
   // titik merah di tombol ⓘ jika ada versi baru
   const btn = $('aboutBtn'); let dot = btn.querySelector('.upd-dot');
   if(upd?.newer && !dot){ dot = document.createElement('span'); dot.className='upd-dot'; btn.appendChild(dot); }
@@ -749,16 +780,32 @@ function renderUpdate(){
 }
 async function checkUpdate(force){
   updBusy = true; renderUpdate();
-  try{ upd = await api('/api/update' + (force ? '?force=1' : '')); }
+  try{ upd = await api('/api/update' + (force ? '?force=1' : '')); updJob = upd.job; }
   catch(e){ upd = {error: e.message}; }
   updBusy = false; renderUpdate();
 }
-$('upd').addEventListener('click', e=>{
-  const b = e.target.closest('[data-upd]'); if(!b) return;
-  if(b.dataset.upd==='check') checkUpdate(true);
-  else if(b.dataset.upd==='download'){ api('/api/open-url',{link:'update'}).then(()=>toast(t('opening'))).catch(err=>toast(t('fail', err.message))); }
-  else if(b.dataset.upd==='notes'){ api('/api/open-url',{link:'release'}).catch(err=>toast(t('fail', err.message))); }
-});
+function onJob(j){
+  // selama mengunduh hanya angka & garisnya yang diganti, supaya klik di tombol Batal tidak meleset
+  const same = j?.state==='downloading' && updJob?.state==='downloading';
+  updJob = j;
+  if(!same) return renderUpdate();
+  const v = updView();
+  $('updBar').querySelector('.txt').firstChild.textContent = v.txt;
+  const b = $('upd').querySelector('b'); if(b) b.textContent = v.txt;
+  document.querySelectorAll('.upd-prog i').forEach(i=>i.style.width = v.prog+'%');
+}
+function updClick(e){
+  const act = e.target.closest('[data-upd]')?.dataset.upd; if(!act) return;
+  const oops = err=>toast(t('fail', err.message));
+  if(act==='check') checkUpdate(true);
+  else if(act==='now'){ updHide = false; api('/api/update-start',{}).catch(oops); }
+  else if(act==='stop') api('/api/update-cancel',{}).catch(oops);
+  else if(act==='later'){ updHide = true; updJob = null; renderUpdate(); api('/api/update-later',{}).catch(()=>{}); }
+  else if(act==='download') api('/api/open-url',{link:'update'}).then(()=>toast(t('opening'))).catch(oops);
+  else if(act==='notes') api('/api/open-url',{link:'release'}).catch(oops);
+}
+$('upd').addEventListener('click', updClick);
+$('updBar').addEventListener('click', updClick);
 function showAbout(){
   $('aboutVer').textContent = t('version', st.me?.version || '');
   $('about').classList.add('show');
@@ -823,6 +870,7 @@ document.addEventListener('click', ()=>{ if(!st.native && 'Notification' in wind
 
 async function boot(){
   const s = await api('/api/state');
+  if(st.me && st.me.version !== s.me.version) return location.reload();  // LanDrop baru saja di-update
   st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.phones = s.phones||[]; st.native = !!s.native; st.blocked = s.blocked||{}; renderBlocked(); (s.asking||[]).forEach(a=>showAsk(a));
   st.peers = Object.fromEntries(s.peers.map(p=>[p.id,p]));
   $('myName').textContent = s.me.name; $('myName').title = s.me.host||'';
@@ -855,6 +903,8 @@ $('askYes').onclick = ()=>answerAsk(true);
 $('askNo').onclick = ()=>answerAsk(false);
 es.addEventListener('ask', e=>showAsk(JSON.parse(e.data)));
 es.addEventListener('ask_done', e=>{ const p=JSON.parse(e.data).peer; const i=askQ.findIndex(x=>x.peer===p); if(i>=0){ askQ.splice(i,1); renderAsk(); } });
+es.addEventListener('update', e=>{ upd = JSON.parse(e.data); updJob = upd.job; updHide = false; renderUpdate(); });
+es.addEventListener('update_job', e=>onJob(JSON.parse(e.data)));
 es.addEventListener('settings', e=>{
   const d=JSON.parse(e.data); st.settings=d.settings; st.me=d.me; $('myName').textContent=d.me.name;
   if(d.settings.lang && d.settings.lang!==LANG) applyLang(d.settings.lang);

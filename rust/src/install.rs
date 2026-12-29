@@ -4,7 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
-use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
 use winreg::RegKey;
 
 use crate::i18n::{t, t0};
@@ -118,6 +118,19 @@ pub fn install() -> bool {
     }
     let _ = Command::new(&e.installed_exe).arg("--first-run").creation_flags(NO_WINDOW).spawn();
     true
+}
+
+/// Setelah update: hanya versi & ukurannya. Shortcut dan autostart pilihan pengguna tidak disentuh.
+pub fn refresh_version() {
+    let e = env();
+    let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL_KEY, KEY_READ | KEY_SET_VALUE) else { return };
+    let here = k.get_value::<String, _>("InstallLocation").unwrap_or_default();
+    if here.to_lowercase() != e.install_dir.to_string_lossy().to_lowercase() {
+        return;
+    }
+    let _ = k.set_value("DisplayVersion", &VERSION);
+    let size = std::fs::metadata(&e.installed_exe).map(|m| m.len() / 1024).unwrap_or(0) as u32;
+    let _ = k.set_value("EstimatedSize", &size);
 }
 
 pub fn uninstall() {

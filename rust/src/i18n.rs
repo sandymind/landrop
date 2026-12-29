@@ -38,6 +38,14 @@ fn en(key: &str) -> &'static str {
         "port_busy" => "Port {port} is being used by another application.\n\n{err}",
         "shortcut_desc" => "Chat and send files between laptops",
         "update_fail" => "Couldn't check for updates. Check your internet connection.",
+        "upd_title" => "LanDrop {v} is available",
+        "upd_open" => "Open LanDrop to update.",
+        "upd_done" => "LanDrop is now version {v}.",
+        "upd_manual" => "This copy can't update itself. Download the update in your browser.",
+        "upd_download" => "The update could not be downloaded. Check your internet connection.",
+        "upd_damaged" => "The downloaded update is damaged, so it was not installed.",
+        "upd_start" => "The new version could not start on this computer, so the current one was kept.",
+        "upd_install" => "The update could not be installed. The current version was kept.",
         _ => "",
     }
 }
@@ -78,6 +86,14 @@ fn id(key: &str) -> &'static str {
         "port_busy" => "Port {port} sedang dipakai aplikasi lain.\n\n{err}",
         "shortcut_desc" => "Chat dan kirim file antar laptop",
         "update_fail" => "Tidak bisa mengecek update. Periksa koneksi internet.",
+        "upd_title" => "LanDrop {v} tersedia",
+        "upd_open" => "Buka LanDrop untuk update.",
+        "upd_done" => "LanDrop sekarang versi {v}.",
+        "upd_manual" => "LanDrop ini tidak bisa update sendiri. Unduh update lewat browser.",
+        "upd_download" => "Update gagal diunduh. Periksa koneksi internet.",
+        "upd_damaged" => "Update yang terunduh rusak, jadi tidak dipasang.",
+        "upd_start" => "Versi baru tidak bisa berjalan di komputer ini, jadi versi sekarang tetap dipakai.",
+        "upd_install" => "Update gagal dipasang. Versi sekarang tetap dipakai.",
         _ => "",
     }
 }

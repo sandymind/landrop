@@ -261,15 +261,22 @@ impl State {
                     .filter(|m| m["dir"] == "in" && m["status"] == "failed").cloned().collect();
                 clean_stale_parts(&failed);
             }
-            if s.dirty.swap(false, Ordering::SeqCst) {
-                let data: Vec<Value> = {
-                    let g = s.lock();
-                    let n = g.history.len();
-                    g.history[n.saturating_sub(5000)..].to_vec()
-                };
-                dump(&env().data_dir.join("history.json"), &data);
-            }
+            s.save_history();
         });
+    }
+
+    /// Simpan riwayat jika ada yang berubah (tiap detik, dan sekali lagi sebelum LanDrop keluar).
+    pub fn save_history(&self) {
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _g = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        if self.dirty.swap(false, Ordering::SeqCst) {
+            let data: Vec<Value> = {
+                let g = self.lock();
+                let n = g.history.len();
+                g.history[n.saturating_sub(5000)..].to_vec()
+            };
+            dump(&env().data_dir.join("history.json"), &data);
+        }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -469,6 +476,11 @@ impl State {
             }
         })?;
         (!was.is_null()).then_some(was)
+    }
+
+    /// Ada kiriman yang masih menunggu atau berjalan?
+    pub fn busy(&self) -> bool {
+        self.lock().history.iter().any(|m| matches!(m["status"].as_str(), Some("waiting" | "sending" | "receiving")))
     }
 
     pub fn find_msg(&self, id: &str) -> Option<Value> {

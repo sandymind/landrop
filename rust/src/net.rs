@@ -64,6 +64,12 @@ impl Request {
 
     pub fn head(&mut self, code: u16, ctype: &str, len: Option<u64>, extra: &str) -> io::Result<()> {
         self.responded = true;
+        // body pendek yang tidak dipakai tetap harus dibaca: menutup koneksi dengan sisa data
+        // membuat Windows mengirim RST dan jawaban ini bisa hilang di perjalanan
+        if self.body_left <= 64 * 1024 {
+            let mut rest = [0u8; 4096];
+            while self.body_left > 0 && self.read_body(&mut rest).is_ok() {}
+        }
         let mut h = format!("HTTP/1.1 {code} {}\r\nServer: LanDrop/{}\r\nContent-Type: {ctype}\r\n",
                             reason(code), crate::VERSION);
         if let Some(n) = len {

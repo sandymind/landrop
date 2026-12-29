@@ -58,12 +58,16 @@ pub fn env() -> &'static Env {
 pub fn quit_app() -> ! {
     crate::log!("quit");
     tray::remove();
+    state::st().save_history();
     std::process::exit(0);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
+    if has("--check-start") {
+        std::process::exit(update::START_OK);
+    }
     if has("--uninstall") {
         return install::uninstall();
     }
@@ -82,7 +86,11 @@ fn main() {
             _ => {}
         }
     }
-    let background = has("--background");
+    let updated = has("--updated");
+    if updated {
+        update::wait_for_old();
+    }
+    let background = has("--background") || (updated && !has("--show"));
     if install::instance_running() {
         if !background {
             install::request_show_window();
@@ -109,6 +117,8 @@ fn main() {
     std::thread::spawn(discovery::discovery_loop);
     std::thread::spawn(discovery::manual_loop);
     tray::start();
+    update::after_start(updated);
+    update::watch();
     // jendela aplikasi sendiri (WebView2) di main thread; jika tidak tersedia, pakai Edge
     if !window::run(background) && !background {
         window::open("");

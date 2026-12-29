@@ -240,6 +240,18 @@ fn post(req: &mut Request) {
             window::open(if frag == "#about" { "#about" } else { "" });
             req.send_json(json!({"ok": true}))
         }
+        "/api/update-start" => match update::start() {
+            Ok(()) => req.send_json(json!({"ok": true})),
+            Err(e) => req.send_json_code(502, &json!({"error": e})),
+        },
+        "/api/update-cancel" => {
+            update::cancel();
+            req.send_json(json!({"ok": true}))
+        }
+        "/api/update-later" => {
+            update::later();
+            req.send_json(json!({"ok": true}))
+        }
         "/api/open-url" => {
             let link = req.json()["link"].as_str().unwrap_or("").to_string();
             match update::link_url(&link) {

@@ -23,7 +23,7 @@ Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to shar
 | `rust/src/window.rs` | WebView2 window and native drag & drop |
 | `rust/src/tray.rs` | Tray icon, menu, notifications |
 | `rust/src/install.rs` | Installer, uninstaller, autostart |
-| `rust/src/update.rs` | GitHub release check |
+| `rust/src/update.rs` | GitHub release check, download, verify and self-update |
 | `rust/src/log.rs` | Log file (`landrop.log`, max ~1 MB) |
 | `rust/src/secure.rs` | Encrypted channel between laptops (X25519 + AES-256-GCM) |
 | `rust/src/phone.rs`, `m.html` | Phones via browser: QR link, phone page, upload/download |
