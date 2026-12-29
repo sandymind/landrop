@@ -17,6 +17,13 @@ bool get _phone => deviceKind == 'phone';
 
 bool isFolder(Map m) => m['folder'] != null;
 
+/// "12 file · 3 MB". Folder yang dikirim berukuran 0 selama isinya masih dibaca.
+String fileInfo(Map m) {
+  final size = fmtSize((m['size'] as num?) ?? 0);
+  if (!isFolder(m)) return size;
+  return m['size'] == 0 ? tr('Folder', 'Folder') : '${nFiles(m['folder'])} · $size';
+}
+
 String nFiles(Object? n) => tr('$n file${n == 1 ? '' : 's'}', '$n file');
 
 class FolderPage extends StatefulWidget {

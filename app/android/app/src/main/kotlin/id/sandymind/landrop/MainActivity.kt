@@ -126,6 +126,14 @@ class MainActivity : FlutterActivity() {
                                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK) } catch (e2: Exception) { pickResult = null; result.success(null) }
                         }
                     }
+                    "pickFolder" -> {
+                        pickResult?.success(null)
+                        pickResult = result
+                        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_DIR) } catch (e: Exception) {
+                            pickResult = null
+                            result.error("nopicker", e.message, null)
+                        }
+                    }
                     "shared" -> { result.success(shared?.toString()); shared = null }
                     "kind" -> result.success(Core.kind)
                     else -> result.notImplemented()
@@ -139,6 +147,7 @@ class MainActivity : FlutterActivity() {
     private var pickResult: MethodChannel.Result? = null
     private var shared: JSONArray? = null
     private val PICK = 41
+    private val PICK_DIR = 42
 
     /** File yang dibagikan dari Galeri/aplikasi lain (Share → LanDrop). */
     private fun takeShare(intent: Intent?) {
@@ -188,9 +197,13 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != PICK) return
+        if (requestCode != PICK && requestCode != PICK_DIR) return
         val r = pickResult ?: return
         pickResult = null
+        if (requestCode == PICK_DIR) {
+            r.success(if (resultCode == RESULT_OK) data?.data?.toString() else null)
+            return
+        }
         val uris = ArrayList<Uri>()
         data?.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
         if (uris.isEmpty()) data?.data?.let { uris.add(it) }

@@ -418,7 +418,9 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (c) => AlertDialog(
         title: Text(m['name'] ?? m['text'] ?? ''),
-        content: Text(isFolder(m)
+        content: Text(hasFile && m['dir'] == 'out'
+            ? tr('Remove this from the list? The original is not deleted.', 'Hapus ini dari daftar? Aslinya tidak ikut terhapus.')
+            : isFolder(m)
             ? tr('Delete the folder and everything in it from this device, or only remove it from this list?',
                 'Hapus folder beserta seluruh isinya dari perangkat ini, atau hanya dari daftar ini?')
             : hasFile
@@ -658,7 +660,7 @@ class _HomeState extends State<Home> {
             : fileIcon(mime);
     final out = m['dir'] == 'out';
     String sub = '${out ? '→ ' : ''}${m['from']} · ${fmtTime(m['ts'] as int)}';
-    if (isFile) sub += '${isFolder(m) ? ' · ${nFiles(m['folder'])}' : ''} · ${fmtSize(m['size'] as num)}';
+    if (isFile) sub += ' · ${fileInfo(m)}';
     Widget? trailing;
     if (status == 'receiving' || status == 'sending') {
       final done = (p?['done'] as num?) ?? 0;
@@ -846,6 +848,8 @@ class _HomeState extends State<Home> {
                 Text(
                     isText
                         ? tr('Send text to…', 'Kirim teks ke…')
+                        : items.first['dir'] == true
+                        ? tr('Send this folder to…', 'Kirim folder ini ke…')
                         : tr('Send ${items.length} file(s) (${fmtSize(total)}) to…', 'Kirim ${items.length} file (${fmtSize(total)}) ke…'),
                     style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
                 if (!isText)

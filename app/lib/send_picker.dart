@@ -36,6 +36,7 @@ class _SendPickerState extends State<SendPicker> {
   FocusNode _target = FocusNode();
   ScrollController _scroll = ScrollController();
   final _sendFocus = FocusNode();
+  final _folderFocus = FocusNode();
   FocusNode? _lastRow;
 
   @override
@@ -49,15 +50,16 @@ class _SendPickerState extends State<SendPicker> {
     _target.dispose();
     _scroll.dispose();
     _sendFocus.dispose();
+    _folderFocus.dispose();
     super.dispose();
   }
 
-  /// Dari baris mana pun, kanan selalu ke tombol Kirim (bukan tombol terdekat).
+  /// Dari baris mana pun, kanan selalu ke tombol Kirim (atau Kirim folder ini), bukan tombol terdekat.
   KeyEventResult _listKey(FocusNode _, KeyEvent e) {
     if (e is KeyUpEvent || e.logicalKey != LogicalKeyboardKey.arrowRight) return KeyEventResult.ignored;
-    if (selected.isNotEmpty) {
+    if (selected.isNotEmpty || _canSendFolder) {
       _lastRow = FocusManager.instance.primaryFocus;
-      _sendFocus.requestFocus();
+      (selected.isNotEmpty ? _sendFocus : _folderFocus).requestFocus();
     }
     return KeyEventResult.handled;
   }
@@ -128,6 +130,13 @@ class _SendPickerState extends State<SendPicker> {
       setState(() => selected.containsKey(p) ? selected.remove(p) : selected[p] = it);
     }
   }
+
+  /// Folder yang sedang dibuka; bukan seluruh memori TV atau flashdisk.
+  bool get _canSendFolder => path != null && !unreadable && !loading && (path != root || path == widget.saveDir);
+
+  void _sendFolder() => Navigator.pop(context, [
+        {'uri': Uri.file(path!, windows: false).toString(), 'name': path!.substring(path!.lastIndexOf('/') + 1), 'dir': true}
+      ]);
 
   void _send() => Navigator.pop(context, [
         for (final e in selected.entries) {'uri': Uri.file(e.key, windows: false).toString(), 'name': e.value['name'], 'size': e.value['size']}
@@ -202,6 +211,15 @@ class _SendPickerState extends State<SendPicker> {
         icon: const Icon(Icons.send),
         label: Text(tr('Send', 'Kirim')),
       ),
+      if (selected.isEmpty && _canSendFolder) ...[
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          focusNode: _folderFocus,
+          onPressed: _sendFolder,
+          icon: const Icon(Icons.folder_outlined),
+          label: Text(tr('Send this folder', 'Kirim folder ini')),
+        ),
+      ],
       if (selected.isNotEmpty) ...[
         const SizedBox(height: 8),
         OutlinedButton(onPressed: () {

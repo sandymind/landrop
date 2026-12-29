@@ -1,7 +1,6 @@
 package id.sandymind.landrop
 
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.google.crypto.tink.subtle.X25519
 import org.json.JSONObject
@@ -172,8 +171,57 @@ object Sender {
         return Item(uri, Handlers.safeName(name), size, mime)
     }
 
+    /** Yang dikirim: satu file, atau folder sebagai aliran ZIP ([folder] = jumlah file di dalamnya). */
+    private class Source(val name: String, val mime: String, val size: Long, val folder: Int?, val open: () -> InputStream)
+
+    /**
+     * Folder langsung tampil di percakapan, lalu isinya dibaca di belakang layar (ribuan file bisa beberapa
+     * detik). ukuran 0 = belum selesai dibaca.
+     */
+    private fun sendFolder(peerId: String, uri: Uri) {
+        val mid = Core.newId()
+        val shown = Handlers.safeName((uri.lastPathSegment ?: "").trimEnd('/').substringAfterLast('/').substringAfterLast(':').ifEmpty { "Folder" })
+        Tree.hold(uri)
+        Busy.inc()
+        Core.addMsg(JSONObject().put("id", mid).put("peer", peerId).put("dir", "out").put("type", "file").put("name", shown)
+            .put("size", 0L).put("folder", 0).put("mime", Folder.MIME).put("ts", Core.now()).put("status", "waiting"))
+        fun end() { Tree.release(); Busy.dec() }
+        fun fail(e: Throwable) {
+            if (Cancel.isCancelled(mid)) return
+            Log.w("send folder to ${Core.label(peerId)} failed: ${e.message}")
+            Core.setStatus(mid, "failed", e.message ?: e.javaClass.simpleName)
+        }
+        fun scan(): Pair<String, FolderZip> {
+            val root = Tree.root(uri)
+            val name = Handlers.safeName(root.name)
+            val z = FolderZip.scan(root, name) { Cancel.isCancelled(mid) }
+            Core.updateMsg(mid) { it.put("name", name).put("size", z.total).put("folder", z.files) }
+            return name to z
+        }
+        thread(name = "scan") {
+            var queued = false
+            try {
+                var (name, zip) = scan()
+                val t0 = System.nanoTime()
+                lane(peerId, if (zip.total < SMALL) "small" else "big").execute {
+                    try {
+                        if (Cancel.isCancelled(mid)) return@execute
+                        // isinya bisa berubah selama menunggu giliran: pakai keadaan sekarang
+                        if (System.nanoTime() - t0 > 3_000_000_000L) scan().let { (n, z) -> name = n; zip = z }
+                        if (Cancel.isCancelled(mid)) return@execute
+                        Core.setStatus(mid, "sending")
+                        sendFile(peerId, Source(name, Folder.MIME, zip.total, zip.files) { zip.Stream() }, mid)
+                        Core.setStatus(mid, "sent")
+                    } catch (e: Throwable) { fail(e) } finally { end() }
+                }
+                queued = true
+            } catch (e: Throwable) { fail(e) } finally { if (!queued) end() }
+        }
+    }
+
     fun sendFiles(peerId: String, uris: List<Uri>) {
         for (u in uris) {
+            if (Tree.isFolder(u)) { sendFolder(peerId, u); continue }
             val it = describe(u)
             val mid = Core.newId()
             // pegang file sejak awal: izin baca dari aplikasi Galeri bisa dicabut saat layar ditutup
@@ -196,7 +244,10 @@ object Sender {
                 try {
                     if (Cancel.isCancelled(mid)) return@execute
                     Core.setStatus(mid, "sending")
-                    sendFile(peerId, it, pfd, mid)
+                    sendFile(peerId, Source(it.name, it.mime, size, null) {
+                        // satu pfd dipakai untuk semua percobaan: mulai dari awal, jangan ditutup di sini
+                        java.nio.channels.Channels.newInputStream(FileInputStream(pfd.fileDescriptor).channel.apply { position(0) })
+                    }, mid)
                     Core.setStatus(mid, "sent")
                 } catch (e: Exception) {
                     if (Cancel.isCancelled(mid)) return@execute
@@ -236,18 +287,18 @@ object Sender {
         }
     }
 
-    private fun sendFile(peerId: String, f: Item, pfd: ParcelFileDescriptor, mid: String) {
+    private fun sendFile(peerId: String, f: Source, mid: String) {
         var offset = 0L
         var attempts = 0
         var deadline = 0L
         var busyUntil = 0L
-        val size = if (f.size >= 0) f.size else pfd.statSize
+        val size = f.size
         while (true) {
             if (Cancel.isCancelled(mid)) throw IOException("cancelled")
             val p = peer(peerId)
             val md = MessageDigest.getInstance("SHA-256")
             try {
-                val res = postOnce(p, f, size, pfd, mid, offset, md)
+                val res = postOnce(p, f, mid, offset, md)
                 val sha = res.optString("sha256")
                 if (sha.isNotEmpty()) {
                     val ok = sha == Core.hex(md.digest())
@@ -259,6 +310,8 @@ object Sender {
                 return
             } catch (e: Rejected) {
                 throw IOException(e.message)
+            } catch (e: Unreadable) {
+                throw e
             } catch (e: TooMany) {
                 // batas anti-banjir penerima: tunggu giliran, jangan gagal
                 if (busyUntil == 0L) busyUntil = System.currentTimeMillis() + BUSY_WINDOW_MS
@@ -284,14 +337,19 @@ object Sender {
         }
     }
 
-    private fun postOnce(p: Peer, f: Item, size: Long, pfd: ParcelFileDescriptor, mid: String, offset: Long, md: MessageDigest): JSONObject {
-        val ch = FileInputStream(pfd.fileDescriptor).channel
+    private fun postOnce(p: Peer, f: Source, mid: String, offset: Long, md: MessageDigest): JSONObject {
+        val stream = f.open()
+        // aliran file biasa tidak ditutup: itu akan menutup pfd yang masih dipakai percobaan berikutnya
+        try { return post(p, f, stream, mid, offset, md) } finally { if (f.folder != null) stream.close() }
+    }
+
+    private fun post(p: Peer, f: Source, stream: InputStream, mid: String, offset: Long, md: MessageDigest): JSONObject {
+        val size = f.size
         val buf = ByteArray(CHUNK)
         // SHA-256 dari awal file sampai titik lanjut
-        ch.position(0)
         var pre = 0L
-        val stream = java.nio.channels.Channels.newInputStream(ch)
         while (pre < offset) {
+            if (Cancel.isCancelled(mid)) throw IOException("cancelled")
             val n = stream.read(buf, 0, minOf(offset - pre, CHUNK.toLong()).toInt())
             if (n <= 0) throw Rejected(Handlers.tr("File changed", "File berubah"))
             md.update(buf, 0, n)
@@ -300,10 +358,12 @@ object Sender {
         connect(p).use { c -> return Cancel.guard(mid, c.sock) {
             val hs = headers()
             hs += listOf(
-                "Content-Type" to "application/octet-stream", "X-Name" to quote(f.name), "X-Mime" to f.mime,
+                "Content-Type" to "application/octet-stream", "X-Name" to quote(if (f.folder != null) "${f.name}.zip" else f.name), "X-Mime" to f.mime,
                 "X-Msg-Id" to mid, "X-Ts" to Core.now().toString(), "X-Total" to size.toString(),
                 "X-Offset" to offset.toString(), "X-Verify" to "1",
             )
+            // penerima lama mengabaikan ini dan menyimpan "Nama.zip"
+            if (f.folder != null) hs += listOf("X-Folder" to quote(f.name), "X-Folder-Files" to f.folder.toString())
             c.out.write(head("POST", p, "/peer/file", hs, size - offset))
             var done = offset
             val t0 = System.nanoTime()
@@ -326,6 +386,8 @@ object Sender {
                 }
                 c.out.flush()
             } catch (e: Rejected) {
+                throw e
+            } catch (e: Unreadable) {
                 throw e
             } catch (e: Exception) {
                 // penerima mungkin menolak lalu menutup koneksi: coba baca alasannya

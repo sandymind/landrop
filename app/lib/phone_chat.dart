@@ -212,6 +212,9 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _attach() async {
     final List? files;
     if (widget.store.isPhone) {
+      final kind = await _askKind();
+      if (kind == null) return;
+      if (kind == 'folder') return _sendFolder();
       final r = await core.invokeMethod<String>('pick');
       files = r == null ? null : jsonDecode(r) as List;
     } else {
@@ -219,6 +222,39 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (files == null || files.isEmpty) return;
     await core.invokeMethod('send', {'peer': widget.peerId, 'uris': [for (final f in files) f['uri']]});
+  }
+
+  Future<String?> _askKind() => showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: panel,
+        builder: (c) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+              leading: const Icon(Icons.insert_drive_file_outlined),
+              title: Text(tr('Photos, videos, files', 'Foto, video, file')),
+              onTap: () => Navigator.pop(c, 'files'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: Text(tr('A whole folder', 'Satu folder')),
+              onTap: () => Navigator.pop(c, 'folder'),
+            ),
+          ]),
+        ),
+      );
+
+  Future<void> _sendFolder() async {
+    final String? uri;
+    try {
+      uri = await core.invokeMethod<String>('pickFolder');
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(tr('This device has no folder picker', 'Perangkat ini tidak punya pemilih folder'))));
+      }
+      return;
+    }
+    if (uri != null) await core.invokeMethod('send', {'peer': widget.peerId, 'uris': [uri]});
   }
 
   void _menu(Map m) {
@@ -306,7 +342,7 @@ class _ChatPageState extends State<ChatPage> {
                         padding: const EdgeInsets.all(32),
                         child: Text(
                             canSend
-                                ? tr('No messages yet.\nTap 📎 to send photos, videos or files.', 'Belum ada pesan.\nKetuk 📎 untuk kirim foto, video atau file.')
+                                ? tr('No messages yet.\nTap 📎 to send photos, videos, files or a folder.', 'Belum ada pesan.\nKetuk 📎 untuk kirim foto, video, file atau folder.')
                                 : tr('No messages yet.', 'Belum ada pesan.'),
                             textAlign: TextAlign.center,
                             style: const TextStyle(color: muted, height: 1.5)),
@@ -460,7 +496,7 @@ class _ChatPageState extends State<ChatPage> {
       );
     }
     final icon = isFolder(m) ? Icons.folder : fileIcon(mime);
-    String sub = (isFolder(m) ? '${nFiles(m['folder'])} · ' : '') + fmtSize((m['size'] as num?) ?? 0);
+    String sub = fileInfo(m);
     Widget? bar;
     if (status == 'sending' || status == 'receiving') {
       final done = (p?['done'] as num?) ?? 0;
