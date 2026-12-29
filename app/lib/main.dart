@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'folder_page.dart';
 import 'phone_chat.dart';
 import 'send_picker.dart';
 
@@ -61,6 +62,7 @@ class App extends StatelessWidget {
 }
 
 String fmtSize(num b) {
+  if (b < 0) return tr('unknown size', 'ukuran tidak diketahui');
   if (b < 1024) return '$b B';
   if (b < 1048576) return '${(b / 1024).toStringAsFixed(0)} KB';
   if (b < 1073741824) return '${(b / 1048576).toStringAsFixed(1)} MB';
@@ -346,7 +348,7 @@ class _HomeState extends State<Home> {
     if (store.isPhone) {
       // HP: bilah kecil di bawah + tombol Lihat ke percakapannya (tanpa dialog yang menghalangi)
       final pid = '${e['peer'] ?? ''}';
-      final what = e['event'] == 'text' ? '${e['text']}' : '📎 ${e['name']}';
+      final what = e['event'] == 'text' ? '${e['text']}' : '${_isDir(e['id']) ? '📁' : '📎'} ${e['name']}';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         duration: const Duration(seconds: 6),
         persist: false,
@@ -366,7 +368,7 @@ class _HomeState extends State<Home> {
     final lower = name.toLowerCase();
     final playable = ['.mp4', '.mkv', '.mov', '.3gp', '.webm', '.avi', '.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.m4v']
         .any(lower.endsWith);
-    if (!playable || _dialogOpen) {
+    if (!playable || _dialogOpen || _isDir(e['id'])) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Received: $name', 'Diterima: $name'))));
       return;
     }
@@ -387,7 +389,19 @@ class _HomeState extends State<Home> {
     if (play == true) openFile(e['id'] as String);
   }
 
+  bool _isDir(Object? id) => store.history.any((m) => m['id'] == id && isFolder(m as Map));
+
   Future<void> openFile(String id) async {
+    final m = store.history.cast<Map>().where((m) => m['id'] == id).firstOrNull;
+    if (m != null && isFolder(m)) {
+      if (m['dest'] != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(tr('Still being moved to the flash drive', 'Masih dipindahkan ke flashdisk'))));
+        return;
+      }
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => FolderPage(path: '${m['path']}', title: '${m['name']}')));
+      return;
+    }
     final r = await core.invokeMethod<String>('open', {'id': id});
     if (!mounted) return;
     if (r == 'missing') {
@@ -404,7 +418,10 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (c) => AlertDialog(
         title: Text(m['name'] ?? m['text'] ?? ''),
-        content: Text(hasFile
+        content: Text(isFolder(m)
+            ? tr('Delete the folder and everything in it from this device, or only remove it from this list?',
+                'Hapus folder beserta seluruh isinya dari perangkat ini, atau hanya dari daftar ini?')
+            : hasFile
             ? tr('Delete the file from this device, or only remove it from this list?', 'Hapus file dari perangkat ini, atau hanya dari daftar ini?')
             : tr('Remove this message?', 'Hapus pesan ini?')),
         actions: [
@@ -418,7 +435,7 @@ class _HomeState extends State<Home> {
           if (!hasFile || m['dir'] != 'out') FilledButton(
               style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
               onPressed: () => Navigator.pop(c, 'file'),
-              child: Text(hasFile ? tr('Delete file', 'Hapus file') : tr('Remove', 'Hapus'))),
+              child: Text(isFolder(m) ? tr('Delete folder', 'Hapus folder') : hasFile ? tr('Delete file', 'Hapus file') : tr('Remove', 'Hapus'))),
         ],
       ),
     );
@@ -636,21 +653,19 @@ class _HomeState extends State<Home> {
     final p = store.progress[m['id']];
     final icon = !isFile
         ? Icons.chat_bubble_outline
-        : mime.startsWith('video/')
-            ? Icons.movie_outlined
-            : mime.startsWith('image/')
-                ? Icons.image_outlined
-                : Icons.insert_drive_file_outlined;
+        : isFolder(m)
+            ? Icons.folder_outlined
+            : fileIcon(mime);
     final out = m['dir'] == 'out';
     String sub = '${out ? '→ ' : ''}${m['from']} · ${fmtTime(m['ts'] as int)}';
-    if (isFile) sub += ' · ${fmtSize(m['size'] as num)}';
+    if (isFile) sub += '${isFolder(m) ? ' · ${nFiles(m['folder'])}' : ''} · ${fmtSize(m['size'] as num)}';
     Widget? trailing;
     if (status == 'receiving' || status == 'sending') {
       final done = (p?['done'] as num?) ?? 0;
       final total = (p?['total'] as num?) ?? (m['size'] as num? ?? 1);
       final speed = (p?['speed'] as num?) ?? 0;
       final retry = m['retry'] != null ? ' · ${tr('retry', 'coba lagi')} #${m['retry']}' : '';
-      sub += ' · ${status == 'sending' ? tr('sending', 'mengirim') : tr('receiving', 'menerima')}$retry ${(done * 100 / (total == 0 ? 1 : total)).toStringAsFixed(0)}% · ${fmtSize(speed)}/s';
+      sub += ' · ${status == 'sending' ? tr('sending', 'mengirim') : m['unpacking'] == true ? tr('unpacking', 'membongkar') : tr('receiving', 'menerima')}$retry ${(done * 100 / (total == 0 ? 1 : total)).toStringAsFixed(0)}% · ${fmtSize(speed)}/s';
       trailing = SizedBox(width: 120, child: LinearProgressIndicator(value: total == 0 ? null : done / total));
     } else if (status == 'received' && m['dest'] != null) {
       final mv = store.moving[m['id']];
@@ -670,6 +685,8 @@ class _HomeState extends State<Home> {
       sub += ' · ${cancelledText(m)}';
     } else if (status == 'failed') {
       sub += ' · ${tr('failed', 'gagal')}: ${m['error'] ?? ''}';
+    } else if (m['note'] == 'zip') {
+      sub += ' · ${tr('kept as ZIP: could not unpack', 'disimpan sebagai ZIP: tidak bisa dibongkar')}';
     } else if (status == 'sent') {
       sub += ' · ✓ ${tr('sent', 'terkirim')}';
     }
@@ -714,6 +731,7 @@ class _HomeState extends State<Home> {
   Widget _phone(Map<String, dynamic> s) => ChatList(
         store: store,
         onOpen: (c) => _openChat(c.id),
+        onDelete: _deleteChat,
         onQr: () => _showLink(s),
         onSettings: () async {
           await Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsPage(store: store)));
@@ -721,6 +739,27 @@ class _HomeState extends State<Home> {
         },
         onAbout: () => showAbout(context, '${s['version']}'),
       );
+
+  Future<void> _deleteChat(Chat ch) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(tr('Delete this chat?', 'Hapus percakapan ini?')),
+        content: Text(tr('All messages with ${ch.name} are removed from this device. Received files stay in their folder.',
+            'Semua pesan dengan ${ch.name} dihapus dari perangkat ini. File yang sudah diterima tetap ada di foldernya.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('Cancel', 'Batal'))),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(tr('Delete', 'Hapus'))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await core.invokeMethod('clearChat', {'peer': ch.id});
+    store.refresh();
+  }
 
   void _openChat(String id, [String text = '']) {
     if (ChatPage.current == id && text.isEmpty) return;

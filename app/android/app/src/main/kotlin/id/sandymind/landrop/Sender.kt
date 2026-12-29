@@ -177,13 +177,22 @@ object Sender {
             val it = describe(u)
             val mid = Core.newId()
             // pegang file sejak awal: izin baca dari aplikasi Galeri bisa dicabut saat layar ditutup
-            val pfd = try { Core.app.contentResolver.openFileDescriptor(u, "r") } catch (e: Exception) { null }
+            var pfd = try { Core.app.contentResolver.openFileDescriptor(u, "r") } catch (e: Exception) { null }
+            var why = Handlers.tr("Cannot read the file", "File tidak bisa dibaca")
+            val size = if (it.size >= 0) it.size else pfd?.statSize ?: -1L
+            if (pfd != null && size < 0) {
+                // aliran dari cloud: tanpa ukuran, transfer tidak bisa dicek atau dilanjutkan
+                try { pfd.close() } catch (_: Exception) {}
+                pfd = null
+                why = Handlers.tr("File size unknown. Save the file to this device first, then send it.",
+                    "Ukuran file tidak diketahui. Simpan dulu filenya di perangkat ini, lalu kirim.")
+            }
             Core.addMsg(JSONObject().put("id", mid).put("peer", peerId).put("dir", "out").put("type", "file").put("name", it.name)
-                .put("size", it.size).put("mime", it.mime).put("ts", Core.now()).put("status", if (pfd == null) "failed" else "waiting")
-                .apply { if (pfd == null) put("error", Handlers.tr("Cannot read the file", "File tidak bisa dibaca")) })
+                .put("size", size).put("mime", it.mime).put("ts", Core.now()).put("status", if (pfd == null) "failed" else "waiting")
+                .apply { if (pfd == null) put("error", why) })
             if (pfd == null) continue
             Busy.inc()
-            lane(peerId, if (it.size in 0 until SMALL) "small" else "big").execute {
+            lane(peerId, if (size in 0 until SMALL) "small" else "big").execute {
                 try {
                     if (Cancel.isCancelled(mid)) return@execute
                     Core.setStatus(mid, "sending")

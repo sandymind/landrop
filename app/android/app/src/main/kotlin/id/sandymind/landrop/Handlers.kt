@@ -41,21 +41,22 @@ object Handlers {
 
     /** Nama yang belum dipakai + langsung buat .part-nya, supaya dua transfer bersamaan tidak menulis ke file yang sama. */
     @Synchronized
-    fun reservePath(folder: File, name: String): File {
-        val p = uniquePath(folder, name)
+    fun reservePath(folder: File, name: String, dir: Boolean = false): File {
+        val p = uniquePath(folder, name, dir)
         try { partOf(p).createNewFile() } catch (_: IOException) {}
         return p
     }
 
-    fun uniquePath(folder: File, name: String): File {
+    fun uniquePath(folder: File, name: String, dir: Boolean = false): File {
+        fun free(p: File) = !p.exists() && !partOf(p).exists() && !(dir && Folder.tmpOf(p).exists())
         var p = File(folder, name)
-        if (!p.exists() && !partOf(p).exists()) return p
+        if (free(p)) return p
         val dot = name.lastIndexOf('.')
-        val (stem, ext) = if (dot > 0) name.substring(0, dot) to name.substring(dot) else name to ""
+        val (stem, ext) = if (dot > 0 && !dir) name.substring(0, dot) to name.substring(dot) else name to ""
         var i = 1
         while (true) {
             p = File(folder, "$stem ($i)$ext")
-            if (!p.exists() && !partOf(p).exists()) return p
+            if (free(p)) return p
             i++
         }
     }
@@ -117,8 +118,11 @@ object Handlers {
     /** File dari laptop (sama dengan transfer::peer_file di Rust): bisa dilanjutkan & dicek SHA-256. */
     private fun file(req: Req) {
         val pid = sender(req)
-        val name = safeName(unquote(req.header("X-Name")))
-        val mime = req.header("X-Mime").ifEmpty { mimeOf(name) }
+        // folder: isinya ZIP, dibongkar setelah checksum cocok (Folder.kt)
+        val dirName = unquote(req.header("X-Folder"))
+        val isDir = dirName.isNotEmpty() && req.header("X-Verify") == "1"
+        val name = safeName(if (isDir) dirName else unquote(req.header("X-Name")))
+        val mime = if (isDir) Folder.MIME else req.header("X-Mime").ifEmpty { mimeOf(name) }
         val length = req.contentLength()
         val offset = req.header("X-Offset").toLongOrNull() ?: 0L
         val total = req.header("X-Total").toLongOrNull() ?: (offset + length)
@@ -147,10 +151,11 @@ object Handlers {
                 Log.w("receive from ${Core.label(pid)} refused: ${e.message}")
                 return req.fail(500, e.message ?: "storage")
             }
-            path = reservePath(folder, name)
+            path = reservePath(folder, name, isDir)
             Core.addMsg(JSONObject().put("id", mid).put("peer", pid).put("dir", "in").put("type", "file").put("name", path.name)
                 .put("size", total).put("mime", mime).put("ts", Core.now()).put("status", "receiving").put("path", path.absolutePath)
-                .apply { if (dest != null) put("dest", dest.absolutePath) })
+                .apply { if (dest != null) put("dest", dest.absolutePath) }
+                .apply { if (isDir) put("folder", req.header("X-Folder-Files").toLongOrNull() ?: 0L) })
         }
         val part = partOf(path)
         val md = if (verify) MessageDigest.getInstance("SHA-256") else null
@@ -218,6 +223,11 @@ object Handlers {
         }
         // sudah selesai, jawaban sebelumnya hilang di jalan
         if (m.optString("status") == "received") return req.sendJson(JSONObject().put("ok", true))
+        if (b.optBoolean("ok") && Folder.isFolder(m)) {
+            if (!part.exists() && m.optString("status") != "receiving") return req.fail(404, "not found")
+            val err = Folder.done(id) { Core.finishReceived(id, pid, part, path) }
+            return if (err == null) req.sendJson(JSONObject().put("ok", true)) else req.fail(500, err)
+        }
         if (!part.exists()) return req.fail(404, "not found")
         if (b.optBoolean("ok")) {
             try { Core.finishReceived(id, pid, part, path) } catch (e: Exception) { return req.fail(500, e.message ?: "error") }

@@ -36,7 +36,7 @@ object Phone {
         return cookie(req, "ldp").takeIf { validPid(it) }
     }
 
-    private fun publicMsg(m: JSONObject) = JSONObject(m.toString()).apply { remove("path"); remove("targets"); remove("dest"); remove("move_error") }
+    private fun publicMsg(m: JSONObject) = JSONObject(m.toString()).apply { remove("path"); remove("targets"); remove("dest"); remove("move_error"); remove("tmp") }
 
     fun kickAll() = synchronized(subs) { subs.forEach { it.second.offer(": kick\n\n") } }
     fun kick(pid: String) = synchronized(subs) { subs.filter { it.first == pid }.forEach { it.second.offer(": kick\n\n") } }

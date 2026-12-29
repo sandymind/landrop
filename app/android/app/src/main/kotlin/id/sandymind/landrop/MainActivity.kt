@@ -90,12 +90,22 @@ class MainActivity : FlutterActivity() {
                         true
                     } catch (e: Exception) { false })
                     "open" -> result.success(Popup.open(this, call.argument<String>("id")!!))
+                    "openPath" -> result.success(Popup.openFile(this, File(call.argument<String>("path")!!), ""))
+                    "clearChat" -> {
+                        val id = call.argument<String>("peer")!!
+                        Thread { Core.clearChat(id); runOnUiThread { result.success(true) } }.start()
+                    }
                     "cancel" -> { Cancel.cancel(call.argument<String>("id")!!); result.success(true) }
                     "cancelAll" -> result.success(Cancel.cancelAll(call.argument<String>("peer")))
                     "delete" -> {
                         val id = call.argument<String>("id")!!
                         val m = Core.findMsg(id)
-                        if (call.argument<Boolean>("file") == true) m?.optString("path")?.takeIf { it.isNotEmpty() }?.let { File(it).delete(); Handlers.partOf(File(it)).delete() }
+                        if (call.argument<Boolean>("file") == true) m?.optString("path")?.takeIf { it.isNotEmpty() }?.let {
+                            val f = File(it)
+                            Handlers.partOf(f).delete()
+                            // folder: hanya yang memang diterima LanDrop sebagai folder
+                            if (f.isDirectory && Folder.isFolder(m)) Thread { f.deleteRecursively() }.start() else f.delete()
+                        }
                         Core.removeMsg(id)
                         result.success(true)
                     }

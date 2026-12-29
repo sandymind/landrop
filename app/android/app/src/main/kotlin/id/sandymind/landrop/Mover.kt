@@ -78,6 +78,50 @@ object Mover {
         }
     }
 
+    /** Folder: ZIP di memori TV dibongkar langsung ke flashdisk. */
+    private fun moveFolder(m: JSONObject, src: File, destDir: File): Boolean {
+        val id = m.optString("id")
+        // sisa percobaan yang terputus (flashdisk dicabut, aplikasi ditutup)
+        m.optString("tmp").takeIf { it.isNotEmpty() }?.let { File(it).deleteRecursively() }
+        val out = Handlers.uniquePath(destDir, m.optString("name").ifEmpty { src.name }, true)
+        val tmp = Folder.tmpOf(out)
+        Core.updateMsg(id) { it.put("tmp", tmp.absolutePath) }
+        val total = src.length()
+        Log.w("unpacking ${src.name} ($total bytes) to ${destDir.path}")
+        val t0 = System.nanoTime()
+        var last = 0L
+        val media = try {
+            Folder.unpack(src, tmp, true) { done ->
+                val now = System.nanoTime()
+                if (now - last <= 1_000_000_000L) true else {
+                    last = now
+                    Core.emit("moving", JSONObject().put("id", id).put("done", done).put("total", total))
+                    Core.findMsg(id) != null
+                }
+            }
+        } catch (e: Exception) {
+            tmp.deleteRecursively()
+            if (Core.findMsg(id) == null) { src.delete(); return true }
+            if (e is Folder.Bad) {
+                Log.w("folder ${src.name}: kept as zip: ${e.message}")
+                val zip = File(src.path + ".zip")
+                if (!src.renameTo(zip)) throw e
+                Core.updateMsg(id) { Folder.asZip(it, zip); it.put("name", out.name + ".zip").remove("tmp") }
+                return true // putaran berikutnya memindahkannya sebagai file biasa
+            }
+            if (destDir.canWrite()) Core.updateMsg(id) { it.put("move_error", e.message ?: "error") }
+            throw e
+        }
+        Folder.sync()
+        if (Core.findMsg(id) == null) { tmp.deleteRecursively(); src.delete(); return true }
+        if (!tmp.renameTo(out)) { tmp.deleteRecursively(); throw IOException("rename failed") }
+        Core.updateMsg(id) { it.put("path", out.absolutePath).put("name", out.name).remove("dest"); it.remove("move_error"); it.remove("tmp") }
+        src.delete()
+        Folder.scan(out, media)
+        Log.w("unpacked ${out.name} in ${"%.0f".format((System.nanoTime() - t0) / 1e9)}s")
+        return true
+    }
+
     private fun move(m: JSONObject): Boolean {
         val id = m.optString("id")
         val src = File(m.optString("path"))
@@ -92,6 +136,7 @@ object Mover {
             Core.updateMsg(id) { it.put("move_error", Handlers.tr("Flash drive is full", "Flashdisk penuh")) }
             return false
         }
+        if (Folder.isFolder(m)) return moveFolder(m, src, destDir)
         val out = Handlers.uniquePath(destDir, m.optString("name").ifEmpty { src.name })
         val part = Handlers.partOf(out)
         val total = src.length()

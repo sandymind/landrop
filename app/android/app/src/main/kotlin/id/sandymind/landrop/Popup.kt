@@ -75,7 +75,8 @@ object Popup {
             val name = data.optString("name")
             val mime = Core.findMsg(id)?.optString("mime").orEmpty()
             val play = isPlayable(name, mime)
-            show(Handlers.tr("New file from $from", "File baru dari $from"), name,
+            val dir = Core.findMsg(id)?.has("folder") == true
+            show(if (dir) Handlers.tr("New folder from $from", "Folder baru dari $from") else Handlers.tr("New file from $from", "File baru dari $from"), name,
                 if (play) Handlers.tr("OK = Play   ·   BACK = Close", "OK = Putar   ·   BACK = Tutup")
                 else Handlers.tr("OK = Open LanDrop   ·   BACK = Close", "OK = Buka LanDrop   ·   BACK = Tutup"),
                 if (play) id else "", "", from, 20_000)
@@ -282,9 +283,13 @@ object Popup {
     fun open(ctx: Context, id: String): String {
         val m = Core.findMsg(id) ?: return "missing"
         val f = File(m.optString("path"))
+        return openFile(ctx, f, m.optString("mime"))
+    }
+
+    fun openFile(ctx: Context, f: File, mime: String): String {
         if (!f.isFile) return "missing"
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
-        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, m.optString("mime", Handlers.mimeOf(f.name)))
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime.ifEmpty { Handlers.mimeOf(f.name) })
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         return try { ctx.startActivity(i); "ok" } catch (e: Exception) { "noapp" }
     }

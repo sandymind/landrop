@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'folder_page.dart';
 import 'main.dart';
 
 IconData kindIcon(String? k) => k == 'tv' ? Icons.tv : k == 'phone' ? Icons.smartphone : Icons.laptop;
@@ -56,7 +57,7 @@ List<Chat> buildChats(Store store) {
 
 String preview(Map m) {
   final out = m['dir'] == 'out';
-  final body = m['type'] == 'file' ? '📎 ${m['name']}' : '${m['text']}';
+  final body = m['type'] == 'file' ? '${isFolder(m) ? '📁' : '📎'} ${m['name']}' : '${m['text']}';
   return out ? '${tr('You', 'Kamu')}: $body' : body;
 }
 
@@ -91,8 +92,9 @@ class Avatar extends StatelessWidget {
 class ChatList extends StatelessWidget {
   final Store store;
   final void Function(Chat) onOpen;
+  final void Function(Chat) onDelete; // tekan lama
   final VoidCallback onQr, onSettings, onAbout;
-  const ChatList({super.key, required this.store, required this.onOpen, required this.onQr, required this.onSettings, required this.onAbout});
+  const ChatList({super.key, required this.store, required this.onOpen, required this.onDelete, required this.onQr, required this.onSettings, required this.onAbout});
 
   @override
   Widget build(BuildContext context) {
@@ -157,6 +159,7 @@ class ChatList extends StatelessWidget {
                       style: TextStyle(color: unread ? Colors.white70 : muted, fontSize: 13)),
                   trailing: ch.last != null ? Text(fmtTime(ch.lastTs), style: const TextStyle(color: muted, fontSize: 12)) : null,
                   onTap: () => onOpen(ch),
+                  onLongPress: ch.last == null ? null : () => onDelete(ch),
                 );
               },
             ),
@@ -456,12 +459,8 @@ class _ChatPageState extends State<ChatPage> {
             errorBuilder: (_, _, _) => const SizedBox()),
       );
     }
-    final icon = mime.startsWith('video/')
-        ? Icons.movie_outlined
-        : isImage
-            ? Icons.image_outlined
-            : Icons.insert_drive_file_outlined;
-    String sub = fmtSize((m['size'] as num?) ?? 0);
+    final icon = isFolder(m) ? Icons.folder : fileIcon(mime);
+    String sub = (isFolder(m) ? '${nFiles(m['folder'])} · ' : '') + fmtSize((m['size'] as num?) ?? 0);
     Widget? bar;
     if (status == 'sending' || status == 'receiving') {
       final done = (p?['done'] as num?) ?? 0;
@@ -469,7 +468,7 @@ class _ChatPageState extends State<ChatPage> {
       final speed = (p?['speed'] as num?) ?? 0;
       final pct = total == 0 ? 0 : done * 100 / total;
       final retry = m['retry'] != null ? ' · ${tr('retry', 'coba lagi')} #${m['retry']}' : '';
-      sub = '${pct.toStringAsFixed(0)}% · ${fmtSize(speed)}/s$retry';
+      sub = '${m['unpacking'] == true ? '${tr('unpacking', 'membongkar')} ' : ''}${pct.toStringAsFixed(0)}% · ${fmtSize(speed)}/s$retry';
       bar = Padding(
         padding: const EdgeInsets.only(top: 6),
         child: LinearProgressIndicator(value: total == 0 ? null : done / total, minHeight: 3, color: out ? Colors.white : accent,
@@ -481,6 +480,8 @@ class _ChatPageState extends State<ChatPage> {
       sub += ' · ${cancelledText(m)}';
     } else if (status == 'received' && m['dest'] != null) {
       sub += ' · ${tr('moving…', 'memindahkan…')}';
+    } else if (m['note'] == 'zip') {
+      sub += ' · ${tr('kept as ZIP: could not unpack', 'disimpan sebagai ZIP: tidak bisa dibongkar')}';
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
       if (thumb != null) ...[thumb, const SizedBox(height: 6)],

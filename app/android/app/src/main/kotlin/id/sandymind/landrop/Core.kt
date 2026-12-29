@@ -112,15 +112,18 @@ object Core {
         phoneToken = c.optString("phone_token").ifEmpty { newId() }
         c.optJSONObject("known")?.let { k -> k.keys().forEach { known[it] = k.getString(it) } }
         Guard.load(c)
+        var rescued = false
         try {
             val h = JSONArray(histFile().readText())
             for (i in 0 until h.length()) {
                 val m = h.getJSONObject(i)
                 // transfer yang terputus saat aplikasi ditutup
                 if (m.optString("status") in Cancel.ACTIVE) m.put("status", "failed")
+                if (Folder.rescue(m)) rescued = true
                 history.add(m)
             }
         } catch (_: Exception) {}
+        if (rescued) saveHistory()
         saveCfg()
     }
 
@@ -185,6 +188,19 @@ object Core {
         }
     }
 
+    /** Hapus satu percakapan (file yang sudah diterima tetap ada). Transfer yang berjalan dibatalkan dulu. */
+    fun clearChat(pid: String) {
+        Cancel.cancelAll(pid)
+        synchronized(lock) {
+            // file yang masih dipindah ke flashdisk jangan sampai kehilangan catatannya
+            history.removeAll { it.optString("peer") == pid && !it.has("dest") }
+            if (peers[pid] == null) known.remove(pid)
+        }
+        saveHistory()
+        saveCfg()
+        emit("cleared", JSONObject().put("peer", pid))
+    }
+
     fun removeMsg(id: String) {
         synchronized(lock) { history.removeAll { it.optString("id") == id } }
         saveHistory()
@@ -197,9 +213,19 @@ object Core {
 
     /** File selesai diterima: ganti nama .part, daftarkan ke galeri/pemutar TV. */
     fun finishReceived(mid: String, pid: String, part: File, path: File) {
+        val m = findMsg(mid)
+        if (m != null && Folder.isFolder(m) && !m.has("dest")) {
+            val out = Folder.finish(mid, pid, part, path)
+            setStatus(mid, "received")
+            if (out.isFile) MediaScannerConnection.scanFile(app, arrayOf(out.absolutePath), null, null)
+            Log.w("received folder ${out.name} from ${label(pid)}")
+            emit("received", JSONObject().put("id", mid).put("name", out.name).put("from", label(pid)).put("peer", pid))
+            return
+        }
+        // folder untuk flashdisk: ZIP-nya singgah dulu, Mover membongkarnya langsung ke flashdisk
         if (!part.renameTo(path)) throw java.io.IOException("rename failed")
         setStatus(mid, "received")
-        if (findMsg(mid)?.has("dest") == true) Mover.kick() // singgah di memori TV, pindah ke flashdisk
+        if (m?.has("dest") == true) Mover.kick() // singgah di memori TV, pindah ke flashdisk
         else MediaScannerConnection.scanFile(app, arrayOf(path.absolutePath), null, null)
         Log.w("received ${path.name} (${path.length()} bytes) from ${label(pid)}")
         emit("received", JSONObject().put("id", mid).put("name", path.name).put("from", label(pid)).put("peer", pid))
