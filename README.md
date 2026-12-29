@@ -20,6 +20,7 @@ Windows 10/11 (64-bit), about 2 MB · Android 7.0+ phones and TVs, one APK · iP
 ## What it does
 
 - **Finds your devices by itself.** Open LanDrop on the same Wi-Fi and they appear in the list.
+- **Whole folders.** Drop a folder on a Windows laptop and it arrives on the other one as a folder. Phones, TVs and older versions get it as a ZIP.
 - **Any size.** Files are read straight from disk. If the Wi-Fi drops, the transfer continues where it stopped, and every file is checked with SHA-256.
 - **Encrypted between LanDrop apps** (X25519 + AES-256-GCM). Set a pairing key and only devices with the same key can connect.
 - **You decide who can send.** Block a device, or ask before accepting from new ones.
