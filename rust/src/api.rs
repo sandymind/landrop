@@ -218,17 +218,21 @@ fn post(req: &mut Request) {
             st().set_alias(&id, b.get("alias").and_then(Value::as_str).unwrap_or(""));
             req.send_json(json!({"ok": true}))
         }
-        "/api/pick-files" | "/api/paste-files" => {
+        "/api/pick-files" | "/api/pick-folder" | "/api/paste-files" => {
             let peer = req.json()["peer"].as_str().unwrap_or("").to_string();
-            let paths: Vec<PathBuf> = if path == "/api/pick-files" {
+            let paths: Vec<PathBuf> = if path != "/api/paste-files" {
                 if !window::is_native() {
                     return req.send_json(json!({"ok": true, "native": false, "count": 0}));
                 }
-                rfd::FileDialog::new().pick_files().unwrap_or_default()
+                let d = rfd::FileDialog::new();
+                if path == "/api/pick-folder" { d.pick_folders() } else { d.pick_files() }.unwrap_or_default()
+            } else if let Ok(f) = std::env::var("LANDROP_TEST_CLIPBOARD") {
+                // hanya untuk uji: daftar path dari file, tanpa menyentuh clipboard pengguna
+                std::fs::read_to_string(f).unwrap_or_default().lines().map(PathBuf::from).collect()
             } else {
                 winutil::clipboard_files()
             };
-            let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+            let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
             let n = paths.len();
             if n > 0 {
                 transfer::send_paths(peer, paths);

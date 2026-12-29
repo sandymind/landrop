@@ -20,6 +20,7 @@ Output: `rust\target\release\landrop.exe` — rename it to `LanDrop.exe` to shar
 | `rust/src/net.rs` | Minimal streaming HTTP/1.1 server and client |
 | `rust/src/discovery.rs` | Finding other laptops (UDP broadcast) |
 | `rust/src/state.rs` | Settings, peers, chat history, live events |
+| `rust/src/folder.rs` | Folders: streamed as an uncompressed ZIP, unpacked on arrival |
 | `rust/src/window.rs` | WebView2 window and native drag & drop |
 | `rust/src/tray.rs` | Tray icon, menu, notifications |
 | `rust/src/install.rs` | Installer, uninstaller, autostart |

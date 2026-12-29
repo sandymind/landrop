@@ -175,10 +175,7 @@ pub fn run(start_hidden: bool) -> bool {
             }
             Event::UserEvent(UserEvent::Drop(paths, x, y)) => {
                 let Some((_, wv)) = &win else { return };
-                if paths.iter().any(|p| p.is_dir()) {
-                    let _ = wv.evaluate_script("toast(t('noFolders'))");
-                }
-                let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+                let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
                 // halaman yang memutuskan: dijatuhkan di area chat & ada perangkat terpilih yang online?
                 let _ = wv.evaluate_script_with_callback(&format!("nativeDropAt({x},{y})"), move |res| {
                     if let Ok(Value::String(peer)) = serde_json::from_str::<Value>(&res) {

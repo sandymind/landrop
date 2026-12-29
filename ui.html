@@ -209,6 +209,9 @@ input,textarea{font:inherit;color:inherit}
     <button class="iconbtn" id="attach" data-i18n-title="attachTitle">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
     </button>
+    <button class="iconbtn" id="attachFolder" data-i18n-title="folderTitle" hidden>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+    </button>
     <textarea id="input" rows="1" data-i18n-ph="inputPh"></textarea>
     <button class="send" id="sendBtn" data-i18n="send"></button>
   </div>
@@ -350,7 +353,8 @@ const STR = {
     saved:'Saved', added:'Added, connecting…',
     quitConfirm:'Quit LanDrop? This laptop won\'t receive files until LanDrop is opened again.',
     closedMsg:'LanDrop has been closed. You can close this window.',
-    noNetwork:'no network', pasted:'pasted', noFolders:'Folders can\'t be sent yet — send the files inside, or zip the folder first.',
+    noNetwork:'no network', pasted:'pasted', noFolders:'Folders can only be sent from the LanDrop window, not from a browser.', folderTitle:'Send a folder',
+    nFiles:n=>`${n} file${n===1?'':'s'}`, unpacking:'unpacking folder…', keptZip:'saved as ZIP: the folder could not be unpacked',
     checking:'Checking for updates…', upToDate:'✓ You have the latest version', checkAgain:'Check again',
     newVersion:v=>`New version ${v} is available`, newHint:'Download it, run LanDrop.exe, and choose Yes. Your chats and settings are kept.',
     download:'Download update', whatsNew:'What\'s new', tryAgain:'Try again', updateAvail:'Update available',
@@ -407,7 +411,8 @@ const STR = {
     saved:'Tersimpan', added:'Ditambahkan, menghubungkan…',
     quitConfirm:'Keluar dari LanDrop? Laptop ini tidak akan bisa menerima file sampai LanDrop dibuka lagi.',
     closedMsg:'LanDrop sudah ditutup. Jendela ini boleh ditutup.',
-    noNetwork:'tidak ada jaringan', pasted:'tempel', noFolders:'Folder belum bisa dikirim — kirim file di dalamnya, atau zip dulu foldernya.',
+    noNetwork:'tidak ada jaringan', pasted:'tempel', noFolders:'Folder hanya bisa dikirim dari jendela LanDrop, bukan dari browser.', folderTitle:'Kirim folder',
+    nFiles:n=>`${n} file`, unpacking:'membongkar folder…', keptZip:'disimpan sebagai ZIP: folder tidak bisa dibongkar',
     checking:'Mengecek update…', upToDate:'✓ Anda memakai versi terbaru', checkAgain:'Cek lagi',
     newVersion:v=>`Versi baru ${v} tersedia`, newHint:'Unduh, jalankan LanDrop.exe, lalu pilih Yes. Chat dan pengaturan tetap tersimpan.',
     download:'Unduh update', whatsNew:'Apa yang baru', tryAgain:'Coba lagi', updateAvail:'Update tersedia',
@@ -486,7 +491,7 @@ function renderPeers(){
     ? peerRow(ALL, n ? t('sendToN', n) : t('noOnline')) + '<div class="peer-sep"></div>' : '';
   $('peers').innerHTML = allRow + list.map(id=>{
     const p = st.peers[id], last = [...st.history].reverse().find(m=>m.peer===id);
-    const sub = last ? (last.type==='text' ? last.text : '📎 '+last.name) : (p ? p.ip : isPhone(id) ? t('phoneLabel') : '');
+    const sub = last ? (last.type==='text' ? last.text : (last.folder!==undefined ? '📁 ' : '📎 ')+last.name) : (p ? p.ip : isPhone(id) ? t('phoneLabel') : '');
     return peerRow(id, sub);
   }).join('');
   document.querySelectorAll('.peer').forEach(b=>b.onclick=()=>select(b.dataset.id));
@@ -538,8 +543,9 @@ function msgHtml(m){
     const busy = m.status==='sending'||m.status==='receiving';
     const pct = busy && prog ? Math.round(prog.done/Math.max(prog.total,1)*100) : 0;
     const extra = busy && prog ? ` · ${pct}% · ${fmtSize(prog.speed)}/s` : '';
-    body = `<div class="bubble"><div class="file"><div class="ext">${esc(ext||'FILE')}</div><div style="min-width:0;flex:1">
-      <div class="fn">${esc(m.name)}</div><small>${fmtSize(m.size||0)}${extra}</small>
+    const dir = m.folder !== undefined, count = dir ? t('nFiles', m.folder)+' · ' : '';
+    body = `<div class="bubble"><div class="file"><div class="ext"${dir?' style="font-size:20px"':''}>${dir ? '📁' : esc(ext||'FILE')}</div><div style="min-width:0;flex:1">
+      <div class="fn">${esc(m.name)}</div><small>${count}${fmtSize(m.size||0)}${extra}</small>
       ${busy?`<div class="bar"><i style="width:${pct}%"></i></div>`:''}</div></div></div>`;
   }
   const acts = [];
@@ -547,7 +553,7 @@ function msgHtml(m){
   if(m.type==='file' && m.path && DONE.includes(m.status)){
     if((m.mime||'').startsWith('image/')) acts.push(`<button data-act="copyimg" data-id="${m.id}">${t('copyImg')}</button>`);
     acts.push(`<button data-act="open" data-id="${m.id}">${t('open')}</button>`);
-    acts.push(`<button data-act="folder" data-id="${m.id}">${t('showInFolder')}</button>`);
+    if(m.folder===undefined) acts.push(`<button data-act="folder" data-id="${m.id}">${t('showInFolder')}</button>`);
   }
   if(m.type==='file' && ACTIVE.includes(m.status)) acts.push(`<button class="x" data-act="cancel" data-id="${m.id}">${t('cancel')}</button>`);
   const status = m.status==='waiting' ? t('waiting')
@@ -556,7 +562,8 @@ function msgHtml(m){
     : m.status==='partial' ? `<span class="warn" title="${esc(m.error||'')}">${t('partial', m.delivered, m.total)}</span>`
     : m.status==='sending' && m.retry ? t('reconnect', m.retry)
     : m.status==='sending' ? (m.targets ? t('sendingToN', m.targets.length) : t('sending'))
-    : m.status==='receiving' ? t('receiving')
+    : m.status==='receiving' ? t(m.unpacking ? 'unpacking' : 'receiving')
+    : m.note==='zip' ? `<span class="warn">${t('keptZip')}</span>`
     : m.dir==='out' && isPhone(m.peer) && m.type==='file' ? (m.fetched ? t('phoneGot') : t('phoneReady'))
     : m.dir==='out' ? (m.peer===ALL ? `<span title="${esc((m.targets||[]).join(', '))}">${t('sentToCount', m.delivered ?? (m.targets||[]).length)}</span>` : t('sent')) : '';
   return `<div class="row ${m.dir}" id="m-${m.id}">${body}<div class="meta"><span>${fmtTime(m.ts)}</span>${status?`<span>${status}</span>`:''}${acts.join('')}</div></div>`;
@@ -655,6 +662,7 @@ $('attach').onclick = $('attachTop').onclick = async ()=>{
   }
   $('fileInput').click();
 };
+$('attachFolder').onclick = ()=>{ if(canSend()) api('/api/pick-folder',{peer:st.current}).catch(e=>toast(t('fail', e.message))); };
 let lastDrop = [], dropAck = true, dropInMain = false;
 function nativeDrop(){ dropAck = true; if(!dropInMain) return null; dropInMain = false; return canSend() ? st.current : null; }
 // versi Rust: drag & drop ditangani aplikasi (path file asli), halaman hanya menampilkan overlay
@@ -685,7 +693,11 @@ main.addEventListener('dragleave', ()=>{ if(--dragDepth<=0){ dragDepth=0; $('dro
 main.addEventListener('drop', e=>{
   e.preventDefault(); dragDepth=0; $('drop').classList.remove('show');
   const f=[...e.dataTransfer.files]; if(!f.length) return;
-  if(!st.native) return sendFiles(f);
+  if(!st.native){
+    const dirs = new Set([...e.dataTransfer.items].map(i=>i.webkitGetAsEntry?.()).filter(x=>x?.isDirectory).map(x=>x.name));
+    if(dirs.size) toast(t('noFolders'));
+    return sendFiles(f.filter(x=>!dirs.has(x.name)));
+  }
   // aplikasi mengambil path file dari drop ini; cadangan unggah jika tidak ada jawaban
   lastDrop = f; dropAck = false; dropInMain = true;
   setTimeout(()=>{ if(!dropAck){ dropAck = true; dropInMain = false; sendFiles(f); } }, 3000);
@@ -871,7 +883,7 @@ document.addEventListener('click', ()=>{ if(!st.native && 'Notification' in wind
 async function boot(){
   const s = await api('/api/state');
   if(st.me && st.me.version !== s.me.version) return location.reload();  // LanDrop baru saja di-update
-  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.phones = s.phones||[]; st.native = !!s.native; st.blocked = s.blocked||{}; renderBlocked(); (s.asking||[]).forEach(a=>showAsk(a));
+  st.me = s.me; st.history = s.history; st.settings = s.settings; st.known = s.known; st.aliases = s.aliases||{}; st.phones = s.phones||[]; st.native = !!s.native; $('attachFolder').hidden = !st.native; st.blocked = s.blocked||{}; renderBlocked(); (s.asking||[]).forEach(a=>showAsk(a));
   st.peers = Object.fromEntries(s.peers.map(p=>[p.id,p]));
   $('myName').textContent = s.me.name; $('myName').title = s.me.host||'';
   applyLang(s.settings.lang);

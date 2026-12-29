@@ -235,17 +235,19 @@ impl State {
             }
         }
         let mut history: Vec<Value> = load(&d.join("history.json")).unwrap_or_default();
+        let mut rescued = false;
         for m in history.iter_mut() {
             let status = m["status"].as_str().unwrap_or("").to_string();
             if matches!(status.as_str(), "waiting" | "sending" | "receiving") {
                 m["status"] = json!("failed");
             }
+            rescued |= crate::transfer::rescue_unpack(m);
         }
         clean_stale_parts(&history);
         let s = State {
             inner: Mutex::new(Inner { cfg, history, peers: BTreeMap::new() }),
             subs: Mutex::new(vec![]),
-            dirty: AtomicBool::new(false),
+            dirty: AtomicBool::new(rescued),
             about_shown: AtomicBool::new(false),
         };
         let _ = STATE.set(s);

@@ -5,18 +5,19 @@ use serde_json::{json, Value};
 use crate::hash::Sha256;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::cancel;
+use crate::{cancel, folder};
 use crate::i18n::{t, t0};
 use crate::net::{self, Request, CHUNK};
 use crate::state::{new_id, now_ms, st, Peer};
 
 pub const ALL: &str = "all";
+const DIR_MIME: &str = "inode/directory";
 const RETRY_WINDOW: Duration = Duration::from_secs(120);
 const BUSY_WINDOW: Duration = Duration::from_secs(300);
 /// File di bawah ini lewat jalur kecil, supaya foto tidak menunggu video besar selesai.
@@ -44,10 +45,12 @@ pub fn safe_name(name: &str) -> String {
     if cut.is_empty() { "file".into() } else { cut }
 }
 
-pub fn unique_path(folder: &Path, name: &str) -> PathBuf {
+pub fn unique_path(folder: &Path, name: &str, is_dir: bool) -> PathBuf {
     let p = Path::new(name);
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.into());
-    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let (mut stem, mut ext) = (name.to_string(), String::new());
+    if let (Some(s), Some(e), false) = (p.file_stem(), p.extension(), is_dir) {
+        (stem, ext) = (s.to_string_lossy().into_owned(), format!(".{}", e.to_string_lossy()));
+    }
     let mut path = folder.join(name);
     let mut i = 1;
     while path.exists() || part_of(&path).exists() {
@@ -59,10 +62,10 @@ pub fn unique_path(folder: &Path, name: &str) -> PathBuf {
 
 /// Nama yang belum dipakai + langsung buat .part-nya, supaya dua transfer bersamaan
 /// dengan nama file sama tidak menulis ke file yang sama.
-pub fn reserve_path(folder: &Path, name: &str) -> PathBuf {
+pub fn reserve_path(folder: &Path, name: &str, is_dir: bool) -> PathBuf {
     static LOCK: Mutex<()> = Mutex::new(());
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = unique_path(folder, name);
+    let path = unique_path(folder, name, is_dir);
     let _ = File::create(part_of(&path));
     path
 }
@@ -92,8 +95,35 @@ fn refused(r: &net::Resp) -> SendErr {
     }
 }
 
-fn hash_prefix(path: &Path, mut n: u64, h: &mut Sha256) -> std::io::Result<()> {
-    let mut f = File::open(path)?;
+/// Yang dikirim: satu file, atau folder sebagai aliran ZIP.
+#[derive(Clone)]
+enum Source {
+    File(PathBuf),
+    Folder(Arc<folder::Plan>),
+}
+
+impl Source {
+    fn open(&self) -> std::io::Result<Box<dyn Read>> {
+        Ok(match self {
+            Source::File(p) => Box::new(File::open(p)?),
+            Source::Folder(p) => Box::new(folder::Stream::new(p.clone())),
+        })
+    }
+}
+
+/// Isi `buf` sepenuhnya (kepala ZIP kecil-kecil jangan jadi banyak paket). Error = isi berubah.
+fn fill(r: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+fn hash_prefix(f: &mut dyn Read, mut n: u64, h: &mut Sha256) -> std::io::Result<()> {
     let mut buf = vec![0u8; CHUNK];
     while n > 0 {
         let k = f.read(&mut buf[..(n.min(CHUNK as u64) as usize)])?;
@@ -118,7 +148,7 @@ fn query_offset(p: &Peer, mid: &str) -> Option<u64> {
 }
 
 struct FileInfo<'a> {
-    path: &'a Path,
+    src: &'a Source,
     size: u64,
     name: &'a str,
     mime: &'a str,
@@ -126,7 +156,7 @@ struct FileInfo<'a> {
     ts: u64,
 }
 
-fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
+fn post_file_once(p: &Peer, f: &FileInfo, file: &mut dyn Read, offset: u64, hasher: &mut Sha256,
                   on_progress: &dyn Fn(u64)) -> Result<Value, SendErr> {
     let retry = |e: std::io::Error| SendErr::Retry(e.to_string());
     let mut s = net::connect(&p.ip, p.port, Duration::from_secs(60), p.enc).map_err(retry)?;
@@ -134,7 +164,7 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
     let mut hs = auth_headers();
     hs.extend([
         ("Content-Type".into(), "application/octet-stream".into()),
-        ("X-Name".into(), net::quote(f.name)),
+        ("X-Name".into(), net::quote(&if matches!(f.src, Source::Folder(_)) { format!("{}.zip", f.name) } else { f.name.into() })),
         ("X-Mime".into(), f.mime.to_string()),
         ("X-Msg-Id".into(), f.mid.to_string()),
         ("X-Ts".into(), f.ts.to_string()),
@@ -142,15 +172,21 @@ fn post_file_once(p: &Peer, f: &FileInfo, offset: u64, hasher: &mut Sha256,
         ("X-Offset".into(), offset.to_string()),
         ("X-Verify".into(), "1".into()),
     ]);
+    if let Source::Folder(plan) = f.src {
+        // penerima lama mengabaikan ini dan menyimpan "Nama.zip"
+        hs.push(("X-Folder".into(), net::quote(f.name)));
+        hs.push(("X-Folder-Files".into(), plan.files.to_string()));
+    }
     let head = net::request_head("POST", &net::host_header(&p.ip, p.port), "/peer/file", &hs, f.size - offset);
-    let mut file = File::open(f.path).map_err(|e| SendErr::Rejected(e.to_string()))?;
-    file.seek(SeekFrom::Start(offset)).map_err(retry)?;
     let mut buf = vec![0u8; CHUNK];
     let mut done = offset;
     let res: std::io::Result<()> = (|| {
         s.write_all(head.as_bytes())?;
         while done < f.size {
-            let n = file.read(&mut buf[..((f.size - done).min(CHUNK as u64) as usize)])?;
+            let n = fill(file, &mut buf[..((f.size - done).min(CHUNK as u64) as usize)]).unwrap_or_else(|e| {
+                crate::log!("send to {}: cannot read: {e}", p.name);
+                0
+            });
             if n == 0 {
                 return Err(std::io::Error::other("short"));
             }
@@ -196,10 +232,11 @@ fn post_file(p: &Peer, f: &FileInfo, on_progress: &dyn Fn(u64), out_msg: bool) -
             return Err(t0("cancelled_peer"));
         }
         let mut hasher = Sha256::new();
-        if offset > 0 && hash_prefix(f.path, offset, &mut hasher).is_err() {
+        let mut file = f.src.open().map_err(|e| e.to_string())?;
+        if offset > 0 && hash_prefix(&mut *file, offset, &mut hasher).is_err() {
             return Err(t0("file_changed"));
         }
-        match post_file_once(&p, f, offset, &mut hasher, on_progress) {
+        match post_file_once(&p, f, &mut *file, offset, &mut hasher, on_progress) {
             Ok(v) => break (v, hasher),
             Err(_) if stop(&p) => return Err(t0("cancelled_peer")),
             Err(SendErr::Cancelled) => {
@@ -299,7 +336,7 @@ pub fn finish_broadcast(mid: &str, results: &[(String, Option<String>)]) {
 }
 
 /// Kirim satu file (sudah ada di disk) ke perangkat tujuan, paralel jika ke semua perangkat.
-fn deliver(mid: &str, target: &str, targets: Vec<Peer>, path: &Path, size: u64, name: &str, mime: &str, ts: u64) {
+fn deliver(mid: &str, target: &str, targets: Vec<Peer>, src: &Source, size: u64, name: &str, mime: &str, ts: u64) {
     if targets.is_empty() {
         st().set_status(mid, "failed", Some(t0(if target == ALL { "no_online" } else { "offline" })));
         return;
@@ -310,7 +347,7 @@ fn deliver(mid: &str, target: &str, targets: Vec<Peer>, path: &Path, size: u64, 
         let hs: Vec<_> = targets.iter().enumerate().map(|(i, p)| {
             let prog = prog.clone();
             sc.spawn(move || {
-                let fi = FileInfo { path, size, name, mime, mid, ts };
+                let fi = FileInfo { src, size, name, mime, mid, ts };
                 let on = move |d: u64| {
                     let mut g = prog.lock().unwrap();
                     g.0[i] = d;
@@ -350,6 +387,7 @@ struct Job {
     mid: String,
     target: String,
     path: PathBuf,
+    is_dir: bool,
     size: u64,
     name: String,
     mime: String,
@@ -397,8 +435,23 @@ fn run(j: &Job) {
         let names: Vec<String> = targets.iter().map(|p| st().label(&p.id)).collect();
         st().update_msg(&j.mid, |m| { m.insert("targets".into(), json!(names)); });
     }
+    let (mut src, mut size) = (Source::File(j.path.clone()), j.size);
+    if j.is_dir {
+        // isi folder bisa berubah selama menunggu giliran: pakai keadaan sekarang
+        match folder::scan(&j.path, &j.name) {
+            Ok(p) => {
+                size = p.total;
+                st().update_msg(&j.mid, |m| {
+                    m.insert("size".into(), json!(size));
+                    m.insert("folder".into(), json!(p.files));
+                });
+                src = Source::Folder(Arc::new(p));
+            }
+            Err(e) => return st().set_status(&j.mid, "failed", Some(e.to_string())),
+        }
+    }
     st().update_active(&j.mid, "sending");
-    deliver(&j.mid, &j.target, targets, &j.path, j.size, &j.name, &j.mime, j.ts);
+    deliver(&j.mid, &j.target, targets, &src, size, &j.name, &j.mime, j.ts);
 }
 
 /// Kirim file langsung dari disk (drop, tombol +, Ctrl+V dari Explorer).
@@ -407,16 +460,37 @@ pub fn send_paths(target: String, paths: Vec<PathBuf>) {
     thread::spawn(move || {
         for path in paths {
             let Ok(meta) = fs::metadata(&path) else { continue };
-            if !meta.is_file() {
+            let is_dir = meta.is_dir();
+            if !is_dir && !meta.is_file() {
                 continue;
             }
-            let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-            let mime = mime_of(&name);
+            // tanpa nama = seluruh drive, mis. "E:\\"
+            let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("Drive {}", path.to_string_lossy().chars().next().unwrap_or('?'))));
+            let mime = if is_dir { DIR_MIME.into() } else { mime_of(&name) };
+            let mut size = meta.len();
             let mid = new_id();
             let ts = now_ms();
             let mut m = json!({"id": mid, "peer": target, "dir": "out", "type": "file", "name": name,
-                               "size": meta.len(), "mime": mime, "ts": ts, "status": "waiting",
+                               "size": size, "mime": mime, "ts": ts, "status": "waiting",
                                "path": path.to_string_lossy()});
+            if is_dir {
+                match folder::scan(&path, &name) {
+                    Ok(p) => {
+                        size = p.total;
+                        m["folder"] = json!(p.files);
+                        m["size"] = json!(size);
+                    }
+                    Err(e) => {
+                        crate::log!("folder {name}: {e}");
+                        m["folder"] = json!(0);
+                        m["status"] = json!("failed");
+                        m["error"] = json!(e.to_string());
+                        st().add_msg(m);
+                        continue;
+                    }
+                }
+            }
             if crate::phone::is_phone(&target) {
                 // HP mengambil file ini sendiri lewat browser
                 m["status"] = json!("sent");
@@ -424,7 +498,7 @@ pub fn send_paths(target: String, paths: Vec<PathBuf>) {
                 continue;
             }
             st().add_msg(m);
-            enqueue(Job { mid, target: target.clone(), path, size: meta.len(), name, mime, ts, temp: false });
+            enqueue(Job { mid, target: target.clone(), path, is_dir, size, name, mime, ts, temp: false });
         }
     });
 }
@@ -483,7 +557,7 @@ pub fn api_send_file(req: &mut Request) {
         return;
     }
     st().update_active(&mid, "waiting");
-    enqueue(Job { mid, target, path, size: length, name, mime, ts, temp: !keep });
+    enqueue(Job { mid, target, path, is_dir: false, size: length, name, mime, ts, temp: !keep });
 }
 
 pub fn send_text(target: String, text: String) -> Result<String, String> {
@@ -565,9 +639,127 @@ pub fn peer_text(req: &mut Request) {
     crate::window::maybe_open();
 }
 
-pub fn finish_received(m: &Value, pid: &str, part: &Path, path: &Path) -> std::io::Result<()> {
-    fs::rename(part, path)?;
+fn unpack_dir(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.landrop-unpack", path.display()))
+}
+
+/// LanDrop berhenti (listrik mati, ditutup) saat membongkar. Isinya sudah sampai utuh dan pengirim
+/// mungkin sudah melihat "Terkirim", jadi ZIP-nya disimpan.
+pub fn rescue_unpack(m: &mut Value) -> bool {
+    let Some(path) = m["path"].as_str().map(PathBuf::from).filter(|_| m["dir"] == "in" && m["folder"].is_number()) else {
+        return false;
+    };
+    let (d, part) = (unpack_dir(&path), part_of(&path));
+    if !d.is_dir() {
+        return false;
+    }
+    let _ = fs::remove_dir_all(d);
+    if let Some(o) = m.as_object_mut() {
+        o.remove("unpacking");
+    }
+    if fs::metadata(&part).map(|x| x.len()).ok() == m["size"].as_u64() {
+        if let Ok(zip) = keep_zip(&part, &path) {
+            as_zip(m, &zip);
+            m["status"] = json!("received");
+            m["error"] = Value::Null;
+        }
+    }
+    true
+}
+
+fn keep_zip(part: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    let name = format!("{}.zip", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let zip = unique_path(path.parent().unwrap_or(Path::new(".")), &name, false);
+    fs::rename(part, &zip)?;
+    Ok(zip)
+}
+
+fn as_zip(m: &mut Value, zip: &Path) {
+    if let Some(o) = m.as_object_mut() {
+        o.remove("unpacking");
+        o.remove("folder");
+    }
+    m["name"] = json!(zip.file_name().map(|n| n.to_string_lossy().into_owned()));
+    m["path"] = json!(zip.to_string_lossy());
+    m["mime"] = json!("application/zip");
+    m["note"] = json!("zip");
+}
+
+/// Folder sudah sampai utuh sebagai ZIP: bongkar jadi folder. Kalau tidak bisa (disk penuh, nama yang
+/// tidak boleh), ZIP-nya disimpan supaya isinya tidak hilang.
+fn finish_folder(m: &Value, pid: &str, part: &Path, path: &Path) -> std::io::Result<()> {
     let id = m["id"].as_str().unwrap_or("");
+    let total = m["size"].as_u64().unwrap_or(0);
+    let tmp = unpack_dir(path);
+    let _ = fs::remove_dir_all(&tmp);
+    st().update_msg(id, |m| {
+        m.insert("status".into(), json!("receiving"));
+        m.insert("unpacking".into(), json!(true));
+    });
+    let (t0_, mut last) = (Instant::now(), Instant::now());
+    let mut res = folder::unpack(part, &tmp, &mut |done| {
+        if last.elapsed() > Duration::from_millis(250) {
+            last = Instant::now();
+            st().emit("progress", json!({"id": id, "done": done, "total": total, "speed": done as f64 / t0_.elapsed().as_secs_f64().max(0.001)}));
+        }
+        !cancel::is_cancelled(id)
+    });
+    let mut to = path.to_path_buf();
+    if res.is_ok() && !cancel::is_cancelled(id) {
+        if to.exists() {
+            // nama ini baru saja dipakai orang lain
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            to = unique_path(path.parent().unwrap_or(Path::new(".")), &name, true);
+        }
+        // antivirus kadang masih memegang file yang baru ditulis
+        for i in 0..20 {
+            res = fs::rename(&tmp, &to);
+            if res.is_ok() || i == 19 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+    if cancel::is_cancelled(id) {
+        let _ = fs::remove_dir_all(&tmp);
+        if res.is_ok() && to.exists() {
+            let _ = fs::remove_dir_all(&to);
+        }
+        let _ = fs::remove_file(part);
+        return Err(std::io::Error::other(t0("cancelled")));
+    }
+    match res {
+        Ok(()) => {
+            let _ = fs::remove_file(part);
+            st().update_msg(id, |m| {
+                m.remove("unpacking");
+                m.insert("name".into(), json!(to.file_name().map(|n| n.to_string_lossy().into_owned())));
+                m.insert("path".into(), json!(to.to_string_lossy()));
+            });
+        }
+        Err(e) => {
+            crate::log!("folder from {}: kept as zip: {e}", st().label(pid));
+            let _ = fs::remove_dir_all(&tmp);
+            let zip = keep_zip(part, path)?;
+            st().update_msg(id, |o| {
+                let mut m = Value::Object(std::mem::take(o));
+                as_zip(&mut m, &zip);
+                if let Value::Object(x) = m {
+                    *o = x;
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn finish_received(m: &Value, pid: &str, part: &Path, path: &Path) -> std::io::Result<()> {
+    let id = m["id"].as_str().unwrap_or("");
+    if m["folder"].is_number() {
+        finish_folder(m, pid, part, path)?;
+    } else {
+        fs::rename(part, path)?;
+    }
     st().set_status(id, "received", None);
     let mb = format!("{:.1}", m["size"].as_f64().unwrap_or(0.0) / 1048576.0);
     let name = m["name"].as_str().unwrap_or("");
@@ -583,6 +775,10 @@ pub fn peer_file(req: &mut Request) {
     let name = safe_name(&net::unquote(req.header("X-Name")));
     let mime = Some(req.header("X-Mime").to_string()).filter(|m| !m.is_empty())
         .unwrap_or_else(|| "application/octet-stream".into());
+    // folder: isinya ZIP, dibongkar setelah checksum cocok
+    let dir_name = net::unquote(req.header("X-Folder"));
+    let dir_files = (!dir_name.is_empty()).then(|| req.header("X-Folder-Files").parse::<u64>().unwrap_or(0));
+    let name = if dir_files.is_some() { safe_name(&dir_name) } else { name };
     let length = req.content_length();
     let offset: u64 = req.header("X-Offset").parse().unwrap_or(0);
     let total: u64 = req.header("X-Total").parse().unwrap_or(offset + length);
@@ -621,18 +817,23 @@ pub fn peer_file(req: &mut Request) {
         }
         let folder = PathBuf::from(st().cfg().save_dir);
         let _ = fs::create_dir_all(&folder);
-        path = reserve_path(&folder, &name);
-        st().add_msg(json!({"id": mid, "peer": pid, "dir": "in", "type": "file",
+        path = reserve_path(&folder, &name, dir_files.is_some());
+        let mut m = json!({"id": mid, "peer": pid, "dir": "in", "type": "file",
                             "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name),
                             "size": total, "mime": mime, "ts": now_ms(), "status": "receiving",
-                            "path": path.to_string_lossy()}));
+                            "path": path.to_string_lossy()});
+        if let Some(n) = dir_files {
+            m["folder"] = json!(n);
+            m["mime"] = json!(DIR_MIME);
+        }
+        st().add_msg(m);
         crate::window::maybe_open();
     }
     let part = part_of(&path);
     let mut hasher = verify.then(Sha256::new);
     let res: std::io::Result<()> = (|| {
         if let (Some(h), true) = (hasher.as_mut(), offset > 0) {
-            hash_prefix(&part, offset, h)?;
+            hash_prefix(&mut File::open(&part)?, offset, h)?;
         }
         let mut f = if offset > 0 { OpenOptions::new().append(true).open(&part)? } else { File::create(&part)? };
         let mut buf = vec![0u8; CHUNK];
@@ -698,6 +899,44 @@ fn t0_conn() -> String {
     t0("conn_cut")
 }
 
+/// Membongkar bisa lama, sedangkan pengirim hanya menunggu 30 detik: kerjakan di thread sendiri dan
+/// jawab "ok" setelah selesai atau setelah 20 detik (isinya toh sudah sampai utuh).
+fn folder_done(m: Value, pid: &str, part: PathBuf, path: PathBuf) -> Result<(), String> {
+    static WORK: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+    let id = m["id"].as_str().unwrap_or("").to_string();
+    let work = || WORK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = work();
+    if !g.contains_key(&id) {
+        if !part.exists() {
+            return Err("not found".into());
+        }
+        g.insert(id.clone(), None);
+        let (id, pid) = (id.clone(), pid.to_string());
+        thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finish_received(&m, &pid, &part, &path)));
+            let err = match r {
+                Ok(Ok(())) => String::new(),
+                Ok(Err(e)) => e.to_string(),
+                Err(_) => "panic".into(),
+            };
+            if !err.is_empty() {
+                st().update_msg(&id, |m| { m.remove("unpacking"); });
+                st().set_status(&id, "failed", Some(err.clone()));
+            }
+            WORK.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Some(err));
+        });
+    }
+    drop(g);
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        if let Some(Some(e)) = work().get(&id) {
+            return if e.is_empty() { Ok(()) } else { Err(e.clone()) };
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 pub fn peer_file_done(req: &mut Request) {
     let b = req.json();
     let pid = sender(req);
@@ -713,6 +952,12 @@ pub fn peer_file_done(req: &mut Request) {
     }
     if m["status"] == "received" {
         return req.send_json(json!({"ok": true})); // sudah selesai, jawaban sebelumnya hilang di jalan
+    }
+    if m["folder"].is_number() && b["ok"].as_bool().unwrap_or(false) {
+        return match folder_done(m, &pid, part, path) {
+            Ok(()) => req.send_json(json!({"ok": true})),
+            Err(e) => req.fail(500, &e),
+        };
     }
     if !part.exists() {
         return req.fail(404, "not found");

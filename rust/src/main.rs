@@ -5,6 +5,7 @@
 mod cancel;
 mod api;
 mod discovery;
+mod folder;
 mod guard;
 mod hash;
 mod i18n;

@@ -72,6 +72,12 @@ fn public_msg(m: &Value) -> Value {
     if let Some(o) = m.as_object_mut() {
         o.remove("path");
         o.remove("targets");
+        if o.remove("folder").is_some() {
+            // HP mengunduh folder sebagai ZIP
+            let name = format!("{}.zip", o["name"].as_str().unwrap_or("folder"));
+            o.insert("name".into(), json!(name));
+            o.insert("mime".into(), json!("application/zip"));
+        }
     }
     m
 }
@@ -294,7 +300,7 @@ fn upload(req: &mut Request, pid: String) {
     }
     let folder = PathBuf::from(st().cfg().save_dir);
     let _ = fs::create_dir_all(&folder);
-    let path = transfer::reserve_path(&folder, &name);
+    let path = transfer::reserve_path(&folder, &name, false);
     let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name.clone());
     // halaman HP memilih id sendiri supaya bisa membatalkan unggahannya
     let mid = req.query.get("id").filter(|i| i.len() == 32 && i.bytes().all(|b| b.is_ascii_hexdigit()) && st().find_msg(i).is_none())
@@ -348,11 +354,15 @@ fn file(req: &mut Request, pid: &str, id: &str) {
     let Some(m) = st().find_msg(id).filter(|m| m["peer"] == pid) else {
         return req.fail(404, &t0("file_missing"));
     };
-    let Some(p) = m["path"].as_str().map(PathBuf::from).filter(|p| p.is_file()) else {
-        return req.fail(404, &t0("file_missing"));
+    let path = m["path"].as_str().map(PathBuf::from);
+    let found: Option<(Box<dyn io::Read>, u64)> = match path {
+        Some(p) if m["folder"].is_number() && p.is_dir() => crate::folder::scan(&p, m["name"].as_str().unwrap_or("folder")).ok()
+            .map(|plan| { let n = plan.total; (Box::new(crate::folder::Stream::new(std::sync::Arc::new(plan))) as Box<dyn io::Read>, n) }),
+        Some(p) if p.is_file() => File::open(&p).ok().and_then(|f| f.metadata().ok().map(|md| (Box::new(f) as Box<dyn io::Read>, md.len()))),
+        _ => None,
     };
-    let Ok(mut f) = File::open(&p) else { return req.fail(404, &t0("file_missing")) };
-    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let Some((mut f, size)) = found else { return req.fail(404, &t0("file_missing")) };
+    let m = public_msg(&m);
     let mime = m["mime"].as_str().unwrap_or("application/octet-stream");
     let dl = req.query.get("dl").is_some();
     let name = m["name"].as_str().unwrap_or("file");
