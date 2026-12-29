@@ -147,6 +147,17 @@ fn read_head<R: BufRead>(r: &mut R) -> io::Result<Option<(String, HashMap<String
 }
 
 /// Layani satu koneksi (keep-alive) dan panggil `handle` untuk tiap request.
+/// Ditolak di tengah kiriman (belum diizinkan, diblokir, dibatalkan): pengirim masih mengirim data.
+/// Langsung menutup membuat RST dan jawaban kita hilang, jadi buang datanya sebentar (maks 3 detik)
+/// sampai pengirim membaca jawabannya dan menutup sendiri.
+fn linger(s: &mut TcpStream) {
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+    let end = std::time::Instant::now() + Duration::from_secs(3);
+    let mut buf = vec![0u8; 256 * 1024];
+    while std::time::Instant::now() < end && matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+}
+
 pub fn serve_conn(mut stream: TcpStream, handle: fn(&mut Request)) {
     let client = stream.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let _ = stream.set_nodelay(true);
@@ -197,6 +208,9 @@ pub fn serve_conn(mut stream: TcpStream, handle: fn(&mut Request)) {
             req.fail(500, "no response");
         }
         let _ = req.writer.flush();
+        if req.body_left > 0 {
+            linger(&mut stream);
+        }
         if req.close || req.body_left > 0 {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             return;
@@ -232,6 +246,16 @@ impl Conn {
     /// Salinan socket, untuk memutus koneksi dari thread lain (tombol Batal).
     pub fn socket(&self) -> Option<TcpStream> {
         self.sock.try_clone().ok()
+    }
+
+    /// Lawan bicara sudah menjawab (atau menutup) padahal kita masih mengirim?
+    pub fn answered(&self) -> bool {
+        if self.sock.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let r = self.sock.peek(&mut [0u8; 1]);
+        let _ = self.sock.set_nonblocking(false);
+        r.is_ok()
     }
 
     pub fn set_read_timeout(&self, t: Duration) -> io::Result<()> {

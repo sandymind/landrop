@@ -313,6 +313,7 @@ object Sender {
                     val n = stream.read(buf, 0, minOf(size - done, CHUNK.toLong()).toInt())
                     if (n <= 0) throw Rejected(Handlers.tr("File changed", "File berubah"))
                     if (Cancel.isCancelled(mid)) throw IOException("cancelled")
+                    if (c.sock.getInputStream().available() > 0) throw IOException("answered") // ditolak: jangan teruskan sisanya
                     c.out.write(buf, 0, n)
                     md.update(buf, 0, n)
                     done += n

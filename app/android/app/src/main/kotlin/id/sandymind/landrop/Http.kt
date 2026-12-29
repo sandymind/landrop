@@ -137,6 +137,22 @@ object Http {
         return ss
     }
 
+    /**
+     * Ditolak di tengah kiriman (belum diizinkan, diblokir, dibatalkan): pengirim masih mengirim data.
+     * Langsung menutup membuat RST dan jawaban kita hilang, jadi buang datanya sebentar (maks 3 detik)
+     * sampai pengirim membaca jawabannya dan menutup sendiri.
+     */
+    private fun linger(s: Socket) {
+        try {
+            s.shutdownOutput()
+            s.soTimeout = 1000
+            val inp = s.getInputStream()
+            val buf = ByteArray(256 * 1024)
+            val end = System.nanoTime() + 3_000_000_000L
+            while (System.nanoTime() < end && inp.read(buf) > 0) { /* dibuang */ }
+        } catch (_: Exception) {}
+    }
+
     private fun conn(s: Socket, handler: (Req) -> Unit) {
         try {
             s.use {
@@ -184,6 +200,7 @@ object Http {
                     if (!req.responded) try { req.fail(500, e.message ?: "error") } catch (_: Exception) {}
                 }
                 try { out.flush() } catch (_: Exception) {}
+                if (req.bodyLeft > 0) linger(s)
             }
         } catch (_: Exception) {
         }

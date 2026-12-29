@@ -86,12 +86,17 @@ enum SendErr {
     Retry(String),
 }
 
+/// Alasan penolakan: isi "error" dari jawaban JSON, tanpa kurung kurawalnya.
+fn reason(r: &net::Resp) -> String {
+    r.json()["error"].as_str().filter(|e| !e.is_empty()).map(String::from).unwrap_or_else(|| r.text())
+}
+
 fn refused(r: &net::Resp) -> SendErr {
     match r.status {
-        409 => SendErr::Retry(r.text()),
+        409 => SendErr::Retry(reason(r)),
         410 => SendErr::Cancelled,
-        429 => SendErr::Busy(r.text()),
-        _ => SendErr::Rejected(t("rejected", &[("msg", &r.text())])),
+        429 => SendErr::Busy(reason(r)),
+        _ => SendErr::Rejected(t("rejected", &[("msg", &reason(r))])),
     }
 }
 
@@ -192,6 +197,9 @@ fn post_file_once(p: &Peer, f: &FileInfo, file: &mut dyn Read, offset: u64, hash
             }
             if cancel::stopped(f.mid, &p.id) {
                 return Err(std::io::Error::other("cancelled"));
+            }
+            if s.answered() {
+                return Err(std::io::Error::other("answered")); // ditolak: jangan teruskan sisanya
             }
             s.write_all(&buf[..n])?;
             hasher.update(&buf[..n]);
