@@ -9,7 +9,7 @@ No cable, no account, no internet. No file size limit.
 
 <a href="https://github.com/sandymind/landrop/releases/latest/download/LanDrop.exe"><img src="https://img.shields.io/badge/Download-Windows-3B82F6?style=for-the-badge" alt="Download for Windows" height="40"></a>
 &nbsp;
-<a href="https://github.com/sandymind/landrop/releases/download/android-v1.8.0/LanDrop-Android-1.8.0.apk"><img src="https://img.shields.io/badge/Download-Android_%26_TV-22A06B?style=for-the-badge" alt="Download for Android and Android TV" height="40"></a>
+<a href="https://github.com/sandymind/landrop/releases/download/android-v1.9.0/LanDrop-Android-1.9.0.apk"><img src="https://img.shields.io/badge/Download-Android_%26_TV-22A06B?style=for-the-badge" alt="Download for Android and Android TV" height="40"></a>
 
 Windows 10/11 (64-bit), about 2 MB · Android 7.0+ phones and TVs, one APK · iPhone: works in the browser
 
@@ -20,7 +20,7 @@ Windows 10/11 (64-bit), about 2 MB · Android 7.0+ phones and TVs, one APK · iP
 ## What it does
 
 - **Finds your devices by itself.** Open LanDrop on the same Wi-Fi and they appear in the list.
-- **Whole folders.** Drop a folder on a Windows laptop and it arrives on the other one as a folder. Phones, TVs and older versions get it as a ZIP.
+- **Whole folders.** Drop a folder on a Windows laptop and it arrives as a folder on another laptop, an Android phone or a TV. Phone browsers and older versions get it as a ZIP.
 - **Any size.** Files are read straight from disk. If the Wi-Fi drops, the transfer continues where it stopped, and every file is checked with SHA-256.
 - **Encrypted between LanDrop apps** (X25519 + AES-256-GCM). Set a pairing key and only devices with the same key can connect.
 - **You decide who can send.** Block a device, or ask before accepting from new ones.
@@ -44,7 +44,7 @@ Every device is a chat. In the Gallery or any other app, choose **Share → LanD
 | | Steps |
 |---|---|
 | **Windows** | Open [LanDrop.exe](https://github.com/sandymind/landrop/releases/latest/download/LanDrop.exe) and choose **Yes** to install. If *"Windows protected your PC"* appears, click **More info → Run anyway** (the EXE is not digitally signed yet). If Windows Firewall asks, allow **Private networks**. |
-| **Android phone** | Open [the APK](https://github.com/sandymind/landrop/releases/download/android-v1.8.0/LanDrop-Android-1.8.0.apk) and allow installing from that source. |
+| **Android phone** | Open [the APK](https://github.com/sandymind/landrop/releases/download/android-v1.9.0/LanDrop-Android-1.9.0.apk) and allow installing from that source. |
 | **Android TV** | The same APK: open it with the *Downloader* app, or copy it with a flash drive. |
 | **iPhone, or no app** | Click the phone button in LanDrop on the laptop and scan the QR code. |
 
