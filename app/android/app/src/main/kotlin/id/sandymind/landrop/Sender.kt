@@ -131,8 +131,18 @@ object Sender {
         }
     }
 
-    private fun peer(id: String): Peer = Core.peerList().firstOrNull { it.id == id }
-        ?: throw IOException(Handlers.tr("Device is offline", "Perangkat sedang offline"))
+    /**
+     * Android membekukan aplikasi selama pemilih file terbuka; setelah itu semua perangkat sempat dianggap
+     * offline sampai siarannya terdengar lagi (tiap 3 detik). Jadi tunggu sebentar. Jangan dari thread utama.
+     */
+    private fun peer(id: String): Peer {
+        val end = System.nanoTime() + 15_000_000_000L
+        while (true) {
+            Core.peerList().firstOrNull { it.id == id }?.let { return it }
+            if (System.nanoTime() > end) throw IOException(Handlers.tr("Device is offline", "Perangkat sedang offline"))
+            Thread.sleep(200)
+        }
+    }
 
     // ------------------------------------------------------------------ teks
     fun sendText(peerId: String, text: String) {

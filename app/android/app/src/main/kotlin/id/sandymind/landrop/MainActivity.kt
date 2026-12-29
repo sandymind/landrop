@@ -126,10 +126,17 @@ class MainActivity : FlutterActivity() {
                                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK) } catch (e2: Exception) { pickResult = null; result.success(null) }
                         }
                     }
+                    "topDirs" -> result.success(topDirs())
                     "pickFolder" -> {
                         pickResult?.success(null)
                         pickResult = result
-                        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_DIR) } catch (e: Exception) {
+                        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            // mulai di folder pilihan; diabaikan oleh Android 7
+                            call.argument<String>("start")?.let {
+                                putExtra("android.provider.extra.INITIAL_URI", android.provider.DocumentsContract.buildDocumentUri(
+                                    "com.android.externalstorage.documents", "primary:$it"))
+                            }
+                        }, PICK_DIR) } catch (e: Exception) {
                             pickResult = null
                             result.error("nopicker", e.message, null)
                         }
@@ -260,6 +267,14 @@ class MainActivity : FlutterActivity() {
             out.put(JSONObject().put("name", it.name).put("path", it.absolutePath))
         }
         return out
+    }
+
+    /** Folder teratas di memori HP, yang paling sering dipakai lebih dulu (tidak perlu izin). */
+    private fun topDirs(): List<String> {
+        val first = listOf("DCIM", "Pictures", "Download", "Documents", "Movies", "Music")
+        val root = Environment.getExternalStorageDirectory()
+        val all = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != "Android" }?.map { it.name } ?: emptyList()
+        return first.filter { it in all || File(root, it).isDirectory } + (all - first.toSet()).sortedBy { it.lowercase() }
     }
 
     /** Isi folder untuk pemilih kiriman di TV: folder dulu, lalu file. null = tidak bisa dibaca. */

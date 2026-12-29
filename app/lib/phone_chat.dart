@@ -243,10 +243,45 @@ class _ChatPageState extends State<ChatPage> {
         ),
       );
 
+  /// Folder teratas dipilih di sini: pemilih Android tidak mengizinkan halaman utama memori, dan di
+  /// sebagian HP (Infinix, Android 16) halaman itu malah tampil kosong. '' = lokasi lain.
+  Future<String?> _askTop(List<String> dirs) => showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: panel,
+        showDragHandle: true,
+        builder: (c) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(tr('Where is the folder?', 'Foldernya ada di mana?'), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            ),
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                for (final d in dirs)
+                  ListTile(
+                    leading: Icon(d == 'DCIM' ? Icons.photo_camera_outlined : Icons.folder_outlined),
+                    title: Text(d == 'DCIM' ? tr('DCIM (camera)', 'DCIM (kamera)') : d),
+                    onTap: () => Navigator.pop(c, d),
+                  ),
+                ListTile(
+                  leading: const Icon(Icons.more_horiz),
+                  title: Text(tr('Somewhere else (SD card, Drive…)', 'Lokasi lain (kartu SD, Drive…)')),
+                  onTap: () => Navigator.pop(c, ''),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+      );
+
   Future<void> _sendFolder() async {
+    final dirs = await core.invokeListMethod<String>('topDirs') ?? [];
+    if (!mounted) return;
+    final top = dirs.isEmpty ? '' : await _askTop(dirs);
+    if (top == null) return;
     final String? uri;
     try {
-      uri = await core.invokeMethod<String>('pickFolder');
+      uri = await core.invokeMethod<String>('pickFolder', {if (top.isNotEmpty) 'start': top});
     } on PlatformException {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
